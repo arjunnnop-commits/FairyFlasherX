@@ -81,6 +81,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -103,6 +104,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -110,6 +114,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fairyteam.fairyflasherx.DynamicIslandOverlay
 import com.fairyteam.fairyflasherx.FlashMode
 import com.fairyteam.fairyflasherx.FlasherViewModel
 import com.fairyteam.fairyflasherx.R
@@ -190,6 +195,7 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
             "Step-by-step instructions for every tool, OTG setup & ROM flashing",
             Teal
         ) { go(Screen.Guide) }
+        LiquidIslandCard()
         GlassCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Security, null, tint = Blue, modifier = Modifier.size(28.dp))
@@ -204,6 +210,80 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
             }
         }
         ConsoleBar(vm)
+    }
+}
+
+@Composable
+fun LiquidIslandCard() {
+    val ctx = LocalContext.current
+    val lifecycle = (ctx as? LifecycleOwner)?.lifecycle
+    var canDraw by remember { mutableStateOf(DynamicIslandOverlay.canDraw(ctx)) }
+    var enabled by remember { mutableStateOf(DynamicIslandOverlay.isEnabled(ctx)) }
+
+    DisposableEffect(lifecycle, ctx) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canDraw = DynamicIslandOverlay.canDraw(ctx)
+                enabled = DynamicIslandOverlay.isEnabled(ctx)
+            }
+        }
+        lifecycle?.addObserver(obs)
+        onDispose { lifecycle?.removeObserver(obs) }
+    }
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .background(
+                        Brush.linearGradient(listOf(LocalFairy.current.iconBase, Blue.copy(alpha = 0.26f))),
+                        RoundedCornerShape(14.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.AutoAwesome, null, tint = Blue, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Liquid Dynamic Island", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    if (!canDraw) "Grant overlay permission to show live flash pill in background"
+                    else if (enabled) "Active — shows live flash %, MB/s & ETA in background"
+                    else "Turn ON to show live flash progress pill in background",
+                    color = Muted,
+                    fontSize = 11.sp
+                )
+            }
+            Switch(
+                checked = enabled && canDraw,
+                onCheckedChange = { want ->
+                    if (want && !DynamicIslandOverlay.canDraw(ctx)) {
+                        DynamicIslandOverlay.setEnabled(ctx, true)
+                        enabled = true
+                        DynamicIslandOverlay.openOverlayPermissionSettings(ctx)
+                    } else {
+                        enabled = want
+                        DynamicIslandOverlay.setEnabled(ctx, want)
+                    }
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = Blue)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!canDraw) {
+                QuickChip("Grant Overlay Permission", Blue, true) {
+                    DynamicIslandOverlay.setEnabled(ctx, true)
+                    enabled = true
+                    DynamicIslandOverlay.openOverlayPermissionSettings(ctx)
+                }
+            } else {
+                QuickChip("Preview Liquid Island", Blue, true) {
+                    DynamicIslandOverlay.startPreview(ctx)
+                }
+            }
+        }
     }
 }
 

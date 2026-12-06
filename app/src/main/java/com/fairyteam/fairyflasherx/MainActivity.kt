@@ -85,6 +85,16 @@ class MainActivity : ComponentActivity() {
         setContent { FairyApp(vm) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        DynamicIslandOverlay.setAppInForeground(this, true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        DynamicIslandOverlay.setAppInForeground(this, false)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == FlashForegroundService.ACTION_STOP) {
@@ -199,6 +209,7 @@ fun FairyApp(vm: FlasherViewModel) {
                                         Screen.Themes -> ThemesScreen(themeId, { id ->
                                             themeId = id
                                             prefs.edit().putString("theme", id).apply()
+                                            DynamicIslandOverlay.refreshThemeIfVisible(activity)
                                         }, decorOn, { on ->
                                             decorOn = on
                                             prefs.edit().putBoolean("decor", on).apply()

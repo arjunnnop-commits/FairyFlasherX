@@ -333,6 +333,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             progressLabel = text
         }
         FlashForegroundService.update(app, busyTitle, text, safe)
+        DynamicIslandOverlay.onOperationUpdate(app, busyTitle, text, safe)
     }
 
     private fun postByteProgress(done: Long, total: Long, fraction: Float, text: String) {
@@ -432,6 +433,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         fbHistory = loadHistory("fb_hist")
         adbHistory = loadHistory("adb_hist")
         FlashForegroundService.onStopRequested = { stop() }
+        DynamicIslandOverlay.onStopRequested = { stop() }
         cleanStaleTempFiles()
         addLog("Fairy Flasher X is ready. Connect a phone with a USB OTG cable.")
     }
@@ -452,6 +454,8 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         FlashForegroundService.onStopRequested = null
         FlashForegroundService.stop(app)
+        DynamicIslandOverlay.onStopRequested = null
+        DynamicIslandOverlay.onOperationEnd(app, false)
         try {
             app.unregisterReceiver(receiver)
         } catch (e: Exception) {
@@ -708,19 +712,28 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             } catch (_: Throwable) {
             }
             FlashForegroundService.start(app, title)
+            DynamicIslandOverlay.onOperationStart(app, title)
         }
         viewModelScope.launch(Dispatchers.IO) {
             val session = Session(token)
+            var succeeded = false
+            var endNote = ""
             try {
                 block(session)
+                succeeded = true
                 if (!quiet) addLog("OK  $title - done")
             } catch (e: StopRequestedException) {
+                endNote = "Stopped by user"
                 addLog("Stopped by user")
             } catch (e: Throwable) {
-                addLog("ERROR  $title failed: " + (e.message ?: e.javaClass.simpleName))
+                endNote = e.message ?: e.javaClass.simpleName
+                addLog("ERROR  $title failed: " + endNote)
             } finally {
                 session.close()
-                if (useFgs) FlashForegroundService.stop(app)
+                if (useFgs) {
+                    FlashForegroundService.stop(app)
+                    DynamicIslandOverlay.onOperationEnd(app, succeeded, endNote)
+                }
                 try {
                     localWakeLock?.let { if (it.isHeld) it.release() }
                 } catch (_: Throwable) {

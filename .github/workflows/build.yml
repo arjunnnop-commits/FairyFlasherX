@@ -84,7 +84,7 @@ jobs:
           gh release delete v1.1 --yes --cleanup-tag 2>/dev/null || true
           gh release create v1.1 out/FairyFlasherX.apk \
             --title "Fairy Flasher X v1.1" \
-            --notes "Fairy Flasher X v1.1: structured Mavis + winged-shield golden crest app icon & matching app-open/About draw animation, complete step-by-step How to Use & Flashing Guide, fixed tap crashes on new tools, and offline USB OTG ADB/Fastboot/ROM toolkit."
+            --notes "Fairy Flasher X v1.1: Liquid Glass Dynamic Island background flash pill (live partition, %, MB/s, ETA & tap-to-expand), structured Mavis + winged-shield golden crest app icon & matching app-open/About draw animation, complete step-by-step How to Use & Flashing Guide, fixed tap crashes, and offline USB OTG ADB/Fastboot/ROM toolkit."
 
       - name: Upload build log (only if the build failed)
         if: failure()
