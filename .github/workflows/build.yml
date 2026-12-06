@@ -80,10 +80,11 @@ jobs:
         run: |
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
           "$AAPT2" dump badging out/FairyFlasherX.apk | grep -E "^package:|^application:|^application-icon" || true
-          gh release delete v1.2 --yes 2>/dev/null || true
-          gh release create v1.2 out/FairyFlasherX.apk \
-            --title "Fairy Flasher X v1.2" \
-            --notes "Fairy Flasher X v1.2: fixed tap crashes on new tools (safe ForegroundService lifecycle, thread-safe UI state, safe pickers & log sharing), removed Game Turbo splash animation and startup audio for instant launch, and optically centered app launcher icon & About emblem."
+          gh release delete v1.2 --yes --cleanup-tag 2>/dev/null || true
+          gh release delete v1.1 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v1.1 out/FairyFlasherX.apk \
+            --title "Fairy Flasher X v1.1" \
+            --notes "Fairy Flasher X v1.1: clean dead-center app-open & About logo draw animation (no Game Turbo HUD / no audio), fixed tap crashes on new tools (safe ForegroundService lifecycle, thread-safe UI state, safe pickers & log sharing), and optically centered launcher icons."
 
       - name: Upload build log (only if the build failed)
         if: failure()

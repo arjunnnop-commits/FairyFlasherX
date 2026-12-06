@@ -68,6 +68,7 @@ import com.fairyteam.fairyflasherx.ui.LogDialog
 import com.fairyteam.fairyflasherx.ui.Muted
 import com.fairyteam.fairyflasherx.ui.RomScreen
 import com.fairyteam.fairyflasherx.ui.Screen
+import com.fairyteam.fairyflasherx.ui.SplashScreen
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -101,6 +102,7 @@ fun FairyApp(vm: FlasherViewModel) {
     val palette = Palettes.byId(themeId)
     var decorOn by remember { mutableStateOf(prefs.getBoolean("decor", true)) }
 
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }
     var romTab by rememberSaveable { mutableStateOf(0) }
 
@@ -119,6 +121,13 @@ fun FairyApp(vm: FlasherViewModel) {
         }
     }
 
+    LaunchedEffect(showSplash) {
+        if (showSplash) {
+            delay(2350)
+            showSplash = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             vm.scan()
@@ -126,8 +135,8 @@ fun FairyApp(vm: FlasherViewModel) {
         }
     }
 
-    // status / navigation bar icons follow the selected theme
-    val darkBars = palette.dark
+    // status / navigation bar icons follow the theme (splash is dark)
+    val darkBars = showSplash || palette.dark
     DisposableEffect(darkBars) {
         activity.enableEdgeToEdge(
             statusBarStyle = if (darkBars) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -156,42 +165,52 @@ fun FairyApp(vm: FlasherViewModel) {
 
     CompositionLocalProvider(LocalFairy provides palette, com.fairyteam.fairyflasherx.ui.LocalDecorOn provides decorOn) {
         MaterialTheme(colorScheme = scheme) {
-            BackHandler(enabled = screen != Screen.Home) {
-                screen = if (screen == Screen.Themes) Screen.About else Screen.Home
-            }
-            GlassBackground(animate = !vm.busy) {
-                Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                    Box(Modifier.weight(1f)) {
-                        AnimatedContent(
-                            targetState = screen,
-                            transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(160)) },
-                            label = "screen"
-                        ) { s ->
-                            when (s) {
-                                Screen.Home -> HomeScreen(vm) { screen = it }
-                                Screen.Adb -> AdbScreen(vm) { screen = Screen.Home }
-                                Screen.Fastboot -> FastbootScreen(vm, { screen = Screen.Home }) {
-                                    romTab = 0
-                                    screen = Screen.Rom
-                                }
-                                Screen.Rom -> RomScreen(vm, romTab, { romTab = it }) { screen = Screen.Home }
-                                Screen.Devices -> DevicesScreen(vm) { screen = Screen.Home }
-                                Screen.About -> AboutScreen({ screen = Screen.Home }) { screen = Screen.Themes }
-                                Screen.Themes -> ThemesScreen(themeId, { id ->
-                                    themeId = id
-                                    prefs.edit().putString("theme", id).apply()
-                                }, decorOn, { on ->
-                                    decorOn = on
-                                    prefs.edit().putBoolean("decor", on).apply()
-                                }) { screen = Screen.Home }
-                            }
-                        }
+            AnimatedContent(
+                targetState = showSplash,
+                transitionSpec = { fadeIn(tween(380)) togetherWith fadeOut(tween(300)) },
+                label = "root"
+            ) { splash ->
+                if (splash) {
+                    SplashScreen()
+                } else {
+                    BackHandler(enabled = screen != Screen.Home) {
+                        screen = if (screen == Screen.Themes) Screen.About else Screen.Home
                     }
-                    if (vm.busy) BusyCard(vm)
-                    BottomBar(screen) { screen = it }
+                    GlassBackground(animate = !vm.busy) {
+                        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                            Box(Modifier.weight(1f)) {
+                                AnimatedContent(
+                                    targetState = screen,
+                                    transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(160)) },
+                                    label = "screen"
+                                ) { s ->
+                                    when (s) {
+                                        Screen.Home -> HomeScreen(vm) { screen = it }
+                                        Screen.Adb -> AdbScreen(vm) { screen = Screen.Home }
+                                        Screen.Fastboot -> FastbootScreen(vm, { screen = Screen.Home }) {
+                                            romTab = 0
+                                            screen = Screen.Rom
+                                        }
+                                        Screen.Rom -> RomScreen(vm, romTab, { romTab = it }) { screen = Screen.Home }
+                                        Screen.Devices -> DevicesScreen(vm) { screen = Screen.Home }
+                                        Screen.About -> AboutScreen({ screen = Screen.Home }) { screen = Screen.Themes }
+                                        Screen.Themes -> ThemesScreen(themeId, { id ->
+                                            themeId = id
+                                            prefs.edit().putString("theme", id).apply()
+                                        }, decorOn, { on ->
+                                            decorOn = on
+                                            prefs.edit().putBoolean("decor", on).apply()
+                                        }) { screen = Screen.Home }
+                                    }
+                                }
+                            }
+                            if (vm.busy) BusyCard(vm)
+                            BottomBar(screen) { screen = it }
+                        }
+                        if (vm.showLog) LogDialog(vm)
+                        if (vm.showHashDialog) HashVerifierDialog(vm)
+                    }
                 }
-                if (vm.showLog) LogDialog(vm)
-                if (vm.showHashDialog) HashVerifierDialog(vm)
             }
         }
     }
