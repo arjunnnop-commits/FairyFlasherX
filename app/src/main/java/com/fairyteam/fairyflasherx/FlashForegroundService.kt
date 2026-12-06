@@ -459,7 +459,7 @@ class FlashForegroundService : Service() {
                 active = true
                 lastUpdateMs = 0L
                 val i = Intent(appCtx, FlashForegroundService::class.java)
-                    .putExtra(EXTRA_TITLE, "Flashing super_a")
+                    .putExtra(EXTRA_TITLE, "Flashing super")
                     .putExtra(EXTRA_LABEL, "super.img • 36.4 MB/s • 12s left")
                     .putExtra(EXTRA_PROGRESS, 0.05f)
                 appCtx.startService(i)
@@ -482,7 +482,7 @@ class FlashForegroundService : Service() {
                     } else {
                         "Flash complete — safe to unplug"
                     }
-                    val t = if (frac < 1f) "Flashing super_a" else "Flash Complete"
+                    val t = if (frac < 1f) "Flashing super" else "Flash Complete"
                     instance?.refreshNotification(t, lbl, frac)
                     if (frac < 1f) {
                         main.postDelayed(this, 450L)
