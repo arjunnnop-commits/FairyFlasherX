@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.fairyteam.fairyflasherx"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.fairyteam.fairyflasherx"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 7
         versionName = "1.1"
     }

@@ -42,16 +42,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Ensure Android SDK 35 and accept licenses
+      - name: Ensure Android SDK 36 and accept licenses
         shell: bash
         run: |
           SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.11.1'
 
       - name: Run unit tests and build debug APK
         shell: bash
@@ -84,7 +84,7 @@ jobs:
           gh release delete v1.1 --yes --cleanup-tag 2>/dev/null || true
           gh release create v1.1 out/FairyFlasherX.apk \
             --title "Fairy Flasher X v1.1" \
-            --notes "Fairy Flasher X v1.1: Native Phone Dynamic Island sync (HyperOS / Live Alerts / Now Bar / Android 16 Live Updates with live partition, %, MB/s & ETA), structured Mavis + winged-shield golden crest app icon & matching app-open/About draw animation, complete step-by-step How to Use & Flashing Guide, fixed tap crashes, and offline USB OTG ADB/Fastboot/ROM toolkit."
+            --notes "Fairy Flasher X v1.1: Native Flashing-Style Dynamic Island & Live Updates (Android 16+ ProgressStyle Live Updates + Xiaomi HyperOS Super Island progress ring & bar with exact active partition, %, MB/s, ETA & Stop action), structured Mavis + winged-shield golden crest app icon & matching app-open/About draw animation, complete step-by-step How to Use & Flashing Guide, fixed tap crashes, and offline USB OTG ADB/Fastboot/ROM toolkit."
 
       - name: Upload build log (only if the build failed)
         if: failure()

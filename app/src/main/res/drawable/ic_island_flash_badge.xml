@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Obsidian circular flashing badge with electric-cyan energy ring -->
+    <path
+        android:fillColor="#FF0B1324"
+        android:pathData="M24,2A22,22 0 1,1 23.99,2Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF00D4FF"
+        android:strokeWidth="2.4"
+        android:pathData="M24,3.6A20.4,20.4 0 1,1 23.99,3.6Z" />
+    <path
+        android:fillColor="#2600D4FF"
+        android:pathData="M24,8A16,16 0 1,1 23.99,8Z" />
+    <!-- Centered high-voltage flashing bolt -->
+    <path
+        android:fillColor="#FF38E8FF"
+        android:pathData="M26.6,9.5L13.8,26.2h8.6L20.6,38.5L34.4,21.0h-8.8L26.6,9.5z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M25.6,12.2L16.3,24.8h7.2L22.2,34.4L31.9,22.4h-7.3L25.6,12.2z" />
+</vector>

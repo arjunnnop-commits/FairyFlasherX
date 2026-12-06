@@ -9,24 +9,31 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.drawable.Icon
-import android.media.MediaMetadata
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import androidx.core.app.NotificationCompat
+import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Keeps long USB OTG flashes, sideloads, and payload extractions alive in the background with a
- * partial CPU WakeLock and integrates with the phone's built-in Dynamic Island / Live Alerts /
- * Now Bar / Media Capsule via a silent MediaSession + MediaStyle notification (plus Android 16+
- * Live Updates promotion when supported).
+ * partial CPU WakeLock and renders a pure non-music **Flashing Progress** Dynamic Island / Live
+ * Update notification:
+ *
+ * - **Android 16+ (API 36+) Live Updates:** Uses native [Notification.ProgressStyle] with a
+ *   flashing-bolt tracker icon, `setRequestPromotedOngoing(true)`, and `setShortCriticalText` so
+ *   Pixel, Samsung One UI 8 Now Bar, OnePlus OxygenOS 16 Live Alerts, OPPO ColorOS 16 Fluid Cloud,
+ *   and HyperOS 3 render a genuine flashing progress capsule (never a music player).
+ * - **Xiaomi HyperOS 2/3 Super Island:** Attaches `miui.focus.param` + `miui.focus.pics` +
+ *   `miui.focus.actions` via [HyperIslandPayload] for a circular flashing ring & progress bar card.
+ * - **Android 8–15 fallback:** Clean silent [Notification.CATEGORY_PROGRESS] ongoing flashing
+ *   progress bar notification with exact active partition, %, speed, ETA, and Stop action.
  *
  * Uses regular [Context.startService] from the foreground Activity and promotes itself via
  * [ServiceCompat.startForeground] only while [active] is true, preventing Android's
@@ -35,8 +42,9 @@ import androidx.core.app.ServiceCompat
 class FlashForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private var mediaSession: MediaSession? = null
-    private var islandArt: Bitmap? = null
+    private var badgeBitmap: Bitmap? = null
+    private var badgeIcon: Icon? = null
+    private var isFirstNotification = true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,11 +53,22 @@ class FlashForegroundService : Service() {
         instance = this
         ensureChannel(this)
         try {
-            val raw = BitmapFactory.decodeResource(resources, R.drawable.mavis_portrait)
-            if (raw != null) {
-                islandArt = Bitmap.createScaledBitmap(raw, 256, 256, true)
+            val d = ContextCompat.getDrawable(this, R.drawable.ic_island_flash_badge)
+            if (d != null) {
+                val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                d.setBounds(0, 0, 128, 128)
+                d.draw(canvas)
+                badgeBitmap = bmp
+                badgeIcon = Icon.createWithBitmap(bmp)
             }
         } catch (_: Throwable) {
+        }
+        if (badgeIcon == null) {
+            try {
+                badgeIcon = Icon.createWithResource(this, R.drawable.ic_stat_flash)
+            } catch (_: Throwable) {
+            }
         }
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -61,93 +80,18 @@ class FlashForegroundService : Service() {
         }
     }
 
-    private fun ensureMediaSession(): MediaSession? {
-        val existing = mediaSession
-        if (existing != null) return existing
-        return try {
-            MediaSession(this, "FairyFlasherXIsland").apply {
-                setCallback(object : MediaSession.Callback() {
-                    override fun onStop() {
-                        handleStopSignal()
-                    }
-
-                    override fun onPause() {
-                        handleStopSignal()
-                    }
-                })
-                isActive = true
-                mediaSession = this
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun updateMediaSession(session: MediaSession, title: String, label: String, progress: Float) {
-        try {
-            val pct = if (progress in 0f..1f) (progress * 100f).toInt().coerceIn(0, 100) else -1
-            val islandTitle = if (pct >= 0) "$title • $pct%" else title
-            val islandSub = label.ifBlank { "Flashing over USB OTG — do not unplug" }
-
-            val metaBuilder = MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, islandTitle)
-                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, islandTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, islandSub)
-                .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, islandSub)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Fairy Flasher X")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, PROGRESS_DURATION_MS)
-            islandArt?.let { bmp ->
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp)
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, bmp)
-            }
-            session.setMetadata(metaBuilder.build())
-
-            val posMs = if (progress in 0f..1f) {
-                (progress * PROGRESS_DURATION_MS).toLong().coerceIn(0L, PROGRESS_DURATION_MS)
-            } else {
-                0L
-            }
-            // Speed = 0f so the phone's Dynamic Island progress bar only moves with real flash progress.
-            val pb = PlaybackState.Builder()
-                .setState(PlaybackState.STATE_PLAYING, posMs, 0f)
-                .setActions(PlaybackState.ACTION_STOP or PlaybackState.ACTION_PAUSE)
-                .build()
-            session.setPlaybackState(pb)
-            if (!session.isActive) session.isActive = true
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun releaseMediaSession() {
-        val s = mediaSession
-        mediaSession = null
-        if (s != null) {
-            try {
-                s.setPlaybackState(
-                    PlaybackState.Builder()
-                        .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
-                        .build()
-                )
-            } catch (_: Throwable) {
-            }
-            try {
-                s.isActive = false
-            } catch (_: Throwable) {
-            }
-            try {
-                s.release()
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
     private fun buildActiveNotification(title: String, label: String, progress: Float): Notification {
-        val session = ensureMediaSession()
-        if (session != null) {
-            updateMediaSession(session, title, label, progress)
-            return buildNativeIslandNotification(this, session, title, label, progress, islandArt)
-        }
-        return buildStandardNotification(this, title, label, progress)
+        val first = isFirstNotification
+        isFirstNotification = false
+        return buildFlashingNotification(
+            ctx = this,
+            title = title,
+            label = label,
+            progress = progress,
+            badgeBitmap = badgeBitmap,
+            badgeIcon = badgeIcon,
+            firstFloat = first
+        )
     }
 
     internal fun refreshNotification(title: String, label: String, progress: Float) {
@@ -172,7 +116,7 @@ class FlashForegroundService : Service() {
             return START_NOT_STICKY
         }
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Fairy Flasher X"
-        val label = intent?.getStringExtra(EXTRA_LABEL) ?: "Running..."
+        val label = intent?.getStringExtra(EXTRA_LABEL) ?: "Preparing USB OTG..."
         val progress = intent?.getFloatExtra(EXTRA_PROGRESS, -1f) ?: -1f
         try {
             val notif = buildActiveNotification(title, label, progress)
@@ -185,7 +129,6 @@ class FlashForegroundService : Service() {
             running = true
         } catch (_: Throwable) {
             running = false
-            releaseMediaSession()
             stopSelf()
         }
         return START_NOT_STICKY
@@ -194,7 +137,6 @@ class FlashForegroundService : Service() {
     override fun onDestroy() {
         running = false
         if (instance === this) instance = null
-        releaseMediaSession()
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {
@@ -204,14 +146,16 @@ class FlashForegroundService : Service() {
         } catch (_: Throwable) {
         }
         wakeLock = null
-        islandArt = null
+        badgeIcon = null
+        badgeBitmap = null
         super.onDestroy()
     }
 
     companion object {
-        private const val CHANNEL_ID = "fairy_flash_ops"
+        private const val LEGACY_CHANNEL_ID = "fairy_flash_ops"
+        private const val CHANNEL_ID = "fairy_flash_live"
         private const val NOTIF_ID = 4101
-        private const val PROGRESS_DURATION_MS = 100_000L
+        private const val ACCENT_CYAN = 0xFF00C2FF.toInt()
         const val ACTION_STOP = "com.fairyteam.fairyflasherx.ACTION_STOP_OP"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_LABEL = "label"
@@ -242,14 +186,24 @@ class FlashForegroundService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
                     val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    try {
+                        nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+                    } catch (_: Throwable) {
+                    }
                     if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                        // IMPORTANCE_DEFAULT (silent, no vibration) qualifies for Android 16
+                        // Live Updates promotion and HyperOS Super Island Focus Notifications.
                         val ch = NotificationChannel(
                             CHANNEL_ID,
-                            "Flashing & Dynamic Island",
-                            NotificationManager.IMPORTANCE_LOW
+                            "Live Flashing Progress",
+                            NotificationManager.IMPORTANCE_DEFAULT
                         ).apply {
-                            description = "Shows live flashing progress in notifications and your phone's built-in Dynamic Island."
+                            description = "Shows live ROM & partition flashing progress in notifications and your phone's Dynamic Island / Live Updates."
+                            setSound(null, null)
+                            enableVibration(false)
+                            enableLights(false)
                             setShowBadge(false)
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                         }
                         nm.createNotificationChannel(ch)
                     }
@@ -278,21 +232,24 @@ class FlashForegroundService : Service() {
         }
 
         /**
-         * Builds a native MediaStyle notification linked to our silent [MediaSession], which
-         * Android OEM Dynamic Islands (HyperOS, OxygenOS Live Alerts, Realme Mini Capsule,
-         * Samsung Now Bar, Pixel) display directly in the phone's built-in island.
+         * Builds a pure non-music **Flashing Progress** notification with:
+         * - Android 16+ (API 36+) [Notification.ProgressStyle] + Live Updates promotion
+         * - Xiaomi HyperOS Super Island circular/linear flashing progress extras
+         * - Clean silent [Notification.CATEGORY_PROGRESS] progress bar fallback on Android 8–15
          */
-        private fun buildNativeIslandNotification(
+        private fun buildFlashingNotification(
             ctx: Context,
-            session: MediaSession,
             title: String,
             label: String,
             progress: Float,
-            art: Bitmap?
+            badgeBitmap: Bitmap?,
+            badgeIcon: Icon?,
+            firstFloat: Boolean
         ): Notification {
             val pct = if (progress in 0f..1f) (progress * 100f).toInt().coerceIn(0, 100) else -1
-            val displayTitle = if (pct >= 0) "$title • $pct%" else title
-            val displaySub = label.ifEmpty { "Do not unplug the USB cable" }
+            val cleanTitle = title.ifBlank { "Fairy Flasher X" }
+            val displayTitle = if (pct >= 0) "$cleanTitle • $pct%" else cleanTitle
+            val displaySub = label.ifBlank { "USB OTG flashing — do not unplug" }
 
             val stopAction = Notification.Action.Builder(
                 Icon.createWithResource(ctx, android.R.drawable.ic_menu_close_clear_cancel),
@@ -301,63 +258,88 @@ class FlashForegroundService : Service() {
             ).build()
 
             val builder = Notification.Builder(ctx, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(R.drawable.ic_stat_flash)
+                .setColor(ACCENT_CYAN)
+                .setSubText("USB OTG Flasher")
                 .setContentTitle(displayTitle)
                 .setContentText(displaySub)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setAutoCancel(false)
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(openAppIntent(ctx))
                 .addAction(stopAction)
-                .setStyle(
-                    Notification.MediaStyle()
-                        .setMediaSession(session.sessionToken)
-                        .setShowActionsInCompactView(0)
-                )
 
-            if (art != null) {
-                builder.setLargeIcon(art)
+            if (badgeBitmap != null) {
+                builder.setLargeIcon(badgeBitmap)
             }
-            if (pct >= 0) {
-                builder.setProgress(100, pct, false)
+
+            if (Build.VERSION.SDK_INT >= 36) {
+                // Android 16+ Official Live Updates: genuine non-music flashing progress pill & bar
+                applyAndroid16ProgressLiveUpdate(ctx, builder, pct)
             } else {
-                builder.setProgress(0, 0, true)
+                if (pct >= 0) {
+                    builder.setProgress(100, pct, false)
+                } else {
+                    builder.setProgress(0, 0, true)
+                }
             }
 
-            // Android 16+ (API 36+) Live Updates promotion via safe reflection
-            applyAndroid16LiveUpdate(builder, if (pct >= 0) "$pct%" else "Flash")
+            // Xiaomi HyperOS 2 / HyperOS 3 Super Island native progress capsule
+            if (HyperIslandPayload.isHyperOsDevice()) {
+                try {
+                    val icon = badgeIcon ?: Icon.createWithResource(ctx, R.drawable.ic_stat_flash)
+                    builder.addExtras(
+                        HyperIslandPayload.buildExtras(
+                            title = cleanTitle,
+                            subtitle = displaySub,
+                            percent = pct,
+                            flashIcon = icon,
+                            stopAction = stopAction,
+                            firstFloat = firstFloat
+                        )
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+
             return builder.build()
         }
 
-        private fun buildStandardNotification(ctx: Context, title: String, label: String, progress: Float): Notification {
-            val pct = if (progress in 0f..1f) (progress * 100f).toInt().coerceIn(0, 100) else -1
-            val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(if (pct >= 0) "$title • $pct%" else title)
-                .setContentText(label.ifEmpty { "Do not unplug the USB cable" })
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setContentIntent(openAppIntent(ctx))
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopOpIntent(ctx))
-            if (pct >= 0) {
-                builder.setProgress(100, pct, false)
-            } else {
-                builder.setProgress(0, 0, true)
-            }
-            return builder.build()
-        }
-
-        private fun applyAndroid16LiveUpdate(builder: Notification.Builder, shortText: String) {
+        @RequiresApi(36)
+        private fun applyAndroid16ProgressLiveUpdate(
+            ctx: Context,
+            builder: Notification.Builder,
+            pct: Int
+        ) {
             if (Build.VERSION.SDK_INT < 36) return
             try {
-                builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                    .invoke(builder, true)
-                builder.javaClass.getMethod("setShortCriticalText", String::class.java)
-                    .invoke(builder, shortText)
+                val style = Notification.ProgressStyle()
+                    .setStyledByProgress(true)
+                    .setProgressTrackerIcon(Icon.createWithResource(ctx, R.drawable.ic_stat_flash))
+                if (pct >= 0) {
+                    style.addProgressSegment(
+                        Notification.ProgressStyle.Segment(100).setColor(ACCENT_CYAN)
+                    )
+                    style.setProgress(pct.coerceIn(0, 100))
+                } else {
+                    style.setProgressIndeterminate(true)
+                }
+                builder.setStyle(style)
+                builder.setShortCriticalText(if (pct >= 0) "$pct%" else "Flash")
+                builder.addExtras(
+                    Bundle().apply {
+                        putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                    }
+                )
             } catch (_: Throwable) {
+                // Graceful fallback to standard progress bar if an OEM strips API 36 methods
+                if (pct >= 0) {
+                    builder.setProgress(100, pct, false)
+                } else {
+                    builder.setProgress(0, 0, true)
+                }
             }
         }
 
@@ -386,7 +368,18 @@ class FlashForegroundService : Service() {
             } else {
                 try {
                     val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(NOTIF_ID, buildStandardNotification(ctx, title, label, progress))
+                    nm.notify(
+                        NOTIF_ID,
+                        buildFlashingNotification(
+                            ctx = ctx,
+                            title = title,
+                            label = label,
+                            progress = progress,
+                            badgeBitmap = null,
+                            badgeIcon = null,
+                            firstFloat = false
+                        )
+                    )
                 } catch (_: Throwable) {
                 }
             }
