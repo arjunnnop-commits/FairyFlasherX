@@ -49,7 +49,9 @@ jobs:
       - name: Run unit tests and build debug APK
         shell: bash
         working-directory: ${{ steps.src.outputs.root }}
-        run: gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
       - name: Collect APK
         shell: bash
