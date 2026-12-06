@@ -25,7 +25,6 @@ import androidx.lifecycle.viewModelScope
 import com.fairyteam.fairyflasherx.adb.AdbConnection
 import com.fairyteam.fairyflasherx.adb.AdbKeys
 import com.fairyteam.fairyflasherx.adb.AdbTransport
-import com.fairyteam.fairyflasherx.adb.TcpAdbTransport
 import com.fairyteam.fairyflasherx.adb.UsbAdbTransport
 import com.fairyteam.fairyflasherx.fastboot.FastbootClient
 import com.fairyteam.fairyflasherx.fastboot.FastbootException
@@ -143,11 +142,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     var deviceAnti by mutableStateOf<Int?>(null)
         private set
 
-    // Wireless ADB (TCP)
-    var wirelessEndpoint by mutableStateOf("")
-    var wirelessConnected by mutableStateOf(false)
-        private set
-
     // Command histories
     var fbHistory by mutableStateOf<List<String>>(emptyList())
         private set
@@ -240,7 +234,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
     }
 
-    fun hasAdbDevice(): Boolean = wirelessConnected || devices.any { it.kind == LinkKind.ADB && it.permitted }
+    fun hasAdbDevice(): Boolean = devices.any { it.kind == LinkKind.ADB && it.permitted }
 
     fun hasFastbootDevice(): Boolean = devices.any { it.kind == LinkKind.FASTBOOT && it.permitted }
 
@@ -383,7 +377,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (info.extra.isNotEmpty()) append(" | ").append(info.extra)
                 append('\n')
             }
-            if (wirelessConnected) append("Wireless ADB: ").append(wirelessEndpoint).append('\n')
             append("----------------------------------------\n")
         }
         return hdr + logLines.joinToString("\n")
@@ -436,12 +429,11 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        wirelessEndpoint = prefs.getString("wifi_adb_ep", "") ?: ""
         fbHistory = loadHistory("fb_hist")
         adbHistory = loadHistory("adb_hist")
         FlashForegroundService.onStopRequested = { stop() }
         cleanStaleTempFiles()
-        addLog("Fairy Flasher X is ready. Connect a phone with a USB OTG cable or Wireless ADB.")
+        addLog("Fairy Flasher X is ready. Connect a phone with a USB OTG cable.")
     }
 
     /** Unpacked zip entries are deleted after use, but a crash or force stop can leave them behind (GBs). */
@@ -520,10 +512,8 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         if (primary == null) {
             if (lastInfoKey.isNotEmpty()) {
                 lastInfoKey = ""
-                if (!wirelessConnected) {
-                    info = DeviceInfo()
-                    packages = emptyList()
-                }
+                info = DeviceInfo()
+                packages = emptyList()
                 partitions = emptyList()
                 deviceAnti = null
             }
@@ -605,11 +595,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         override fun adb(waitMs: Long): AdbConnection {
             val existing = adbConn
             if (existing != null) return existing
-            // Prefer USB OTG ADB when attached; fall back to Wireless ADB if connected.
-            val usbHit = UsbScan.find(usb).firstOrNull { it.kind == LinkKind.ADB }
-            if (usbHit == null && wirelessConnected && wirelessEndpoint.isNotBlank()) {
-                return openWirelessAdb(wirelessEndpoint)
-            }
             val cand = await(LinkKind.ADB, waitMs)
             ensurePermission(cand.device, cancel)
             val link = UsbLink(usb, cand.device, cand.iface, cancel)
@@ -623,23 +608,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                 throw e
             }
             adbTransport = transport
-            adbConn = conn
-            return conn
-        }
-
-        fun openWirelessAdb(endpoint: String): AdbConnection {
-            val parsed = parseHostPort(endpoint)
-                ?: throw IOException("Enter host:port (for example 192.168.1.25:5555)")
-            val tcp = TcpAdbTransport(parsed.first, parsed.second, cancel)
-            tcp.open()
-            val conn = AdbConnection(tcp, keys, { msg -> addLog(msg) }, cancel)
-            try {
-                conn.connect()
-            } catch (e: Throwable) {
-                tcp.close()
-                throw e
-            }
-            adbTransport = tcp
             adbConn = conn
             return conn
         }
@@ -705,16 +673,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             closeAdb()
             closeFastboot()
         }
-    }
-
-    private fun parseHostPort(raw: String): Pair<String, Int>? {
-        val t = raw.trim()
-        if (t.isEmpty()) return null
-        val host = t.substringBefore(':').trim()
-        val portStr = if (t.contains(':')) t.substringAfter(':').trim() else "5555"
-        val port = portStr.toIntOrNull() ?: return null
-        if (host.isEmpty() || port !in 1..65535) return null
-        return Pair(host, port)
     }
 
     private fun launchOp(
@@ -784,13 +742,12 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- device info
 
     fun refreshInfo() {
-        if ((candidates.isEmpty() && !wirelessConnected) || busy) return
+        if (candidates.isEmpty() || busy) return
         launchOp("Reading device info", true) { s -> readInfo(s) }
     }
 
     private fun readInfo(s: Session, expectedKind: LinkKind? = null): DeviceInfo? {
-        val usbKind = UsbScan.find(usb).firstOrNull()?.kind
-        val kind = expectedKind ?: usbKind ?: (if (wirelessConnected) LinkKind.ADB else return null)
+        val kind = expectedKind ?: UsbScan.find(usb).firstOrNull()?.kind ?: return null
         return if (kind == LinkKind.ADB) {
             val c = s.adb(0L)
             val model = c.bannerProp("ro.product.model") ?: c.bannerProp("ro.product.name") ?: ""
@@ -804,8 +761,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                     android = ""
                 }
             }
-            val viaWifi = usbKind != LinkKind.ADB && wirelessConnected
-            val nextInfo = DeviceInfo(model, android, c.state, if (viaWifi) "Wi-Fi: $wirelessEndpoint" else "")
+            val nextInfo = DeviceInfo(model, android, c.state, "")
             onMain {
                 info = nextInfo
                 deviceAnti = null
@@ -832,58 +788,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // ---------------------------------------------------------------- ADB actions
-
-    fun adbConnectWireless(endpoint: String) {
-        val clean = endpoint.trim()
-        if (parseHostPort(clean) == null) {
-            addLog("Enter a valid IP:Port (e.g. 192.168.1.25:5555)")
-            return
-        }
-        val normalized = if (clean.contains(':')) clean else "$clean:5555"
-        wirelessEndpoint = normalized
-        prefs.edit().putString("wifi_adb_ep", normalized).apply()
-        launchOp("Connect Wireless ADB $normalized") { s ->
-            val c = s.openWirelessAdb(normalized)
-            val model = c.bannerProp("ro.product.model") ?: c.bannerProp("ro.product.name") ?: ""
-            val android = try {
-                if (c.state == "device" || c.state == "recovery") c.shell("getprop ro.build.version.release", 10_000L).trim() else ""
-            } catch (_: Exception) { "" }
-            withContext(Dispatchers.Main) {
-                wirelessConnected = true
-                info = DeviceInfo(model, android, c.state, "Wi-Fi: $normalized")
-            }
-            addLog("Wireless ADB ready: $normalized" + (if (model.isNotEmpty()) " ($model)" else ""))
-        }
-    }
-
-    fun adbDisconnectWireless() {
-        wirelessConnected = false
-        if (candidates.isEmpty()) {
-            info = DeviceInfo()
-            packages = emptyList()
-        }
-        addLog("Wireless ADB disconnected.")
-    }
-
-    /** Switches a USB-connected ADB device to TCP port 5555 and auto-detects its Wi-Fi IP. */
-    fun adbEnableTcpip() {
-        launchOp("Enable Wireless ADB (port 5555)") { s ->
-            val c = s.adb(0L)
-            val ip = c.getWifiIp()
-            val reply = c.enableTcpip(5555)
-            if (reply.isNotEmpty()) addLog(reply)
-            if (ip != null) {
-                val ep = "$ip:5555"
-                withContext(Dispatchers.Main) {
-                    wirelessEndpoint = ep
-                    prefs.edit().putString("wifi_adb_ep", ep).apply()
-                }
-                addLog("Target Wi-Fi IP detected: $ep. You can unplug OTG and tap Connect.")
-            } else {
-                addLog("TCP/IP 5555 enabled. Check the target phone's Wi-Fi IP and tap Connect.")
-            }
-        }
-    }
 
     fun adbDetect() {
         launchOp("Detect ADB device") { s ->
@@ -1095,18 +999,6 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             val display = if (out.isBlank()) "(no logcat output)" else out
             onMain { logcatOutput = display }
             addLog("Captured " + out.lines().size + " lines ($mode)")
-        }
-    }
-
-    fun adbCaptureScreenshot(out: Uri) {
-        launchOp("Capture screenshot", foreground = true) { s ->
-            val c = s.adb(0L)
-            val stream = app.contentResolver.openOutputStream(out) ?: throw IOException("Cannot write screenshot PNG")
-            stream.use { os ->
-                c.captureScreenshot(os) { d, t ->
-                    postByteProgress(d, t, if (t > 0) d.toFloat() / t else -1f, "Saving screenshot")
-                }
-            }
         }
     }
 
@@ -1327,9 +1219,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun quickReboot(target: String) {
         val kind = candidates.firstOrNull()?.kind
-        if (kind == null && wirelessConnected) {
-            adbReboot(target)
-        } else if (kind == null) {
+        if (kind == null) {
             addLog("No device connected")
         } else if (kind == LinkKind.ADB) {
             adbReboot(target)

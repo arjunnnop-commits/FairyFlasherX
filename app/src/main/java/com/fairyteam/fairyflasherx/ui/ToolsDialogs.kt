@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -155,56 +154,6 @@ private fun HashBlock(label: String, value: String, onCopy: () -> Unit) {
     }
 }
 
-// ===================================================================== Wireless ADB (TCP)
-
-@Composable
-fun WirelessAdbDialog(vm: FlasherViewModel, onClose: () -> Unit) {
-    var ep by rememberSaveable { mutableStateOf(vm.wirelessEndpoint.ifEmpty { "192.168.1." }) }
-    LaunchedEffect(vm.wirelessEndpoint) {
-        if (vm.wirelessEndpoint.isNotBlank()) ep = vm.wirelessEndpoint
-    }
-    val lastLine = vm.logLines.lastOrNull().orEmpty()
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Wireless ADB (Wi-Fi)", color = Ink, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    if (vm.wirelessConnected) "Connected wirelessly to ${vm.wirelessEndpoint}. All ADB tools will use Wi-Fi when OTG is unplugged."
-                    else "Connect to a phone running ADB over TCP (port 5555 or custom ROM 'ADB over network').",
-                    color = if (vm.wirelessConnected) Green else Muted,
-                    fontSize = 12.sp
-                )
-                FairyField(ep, { ep = it }, "IP:Port (e.g. 192.168.1.25:5555)")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuickChip("Connect", Blue, !vm.busy && ep.isNotBlank()) { vm.adbConnectWireless(ep) }
-                    if (vm.wirelessConnected) {
-                        QuickChip("Disconnect", Color(0xFFFF4D6D), true) { vm.adbDisconnectWireless() }
-                    }
-                }
-                HorizontalDivider(color = LocalFairy.current.divider)
-                Text("No PC? Enable Wi-Fi ADB via OTG:", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                Text(
-                    "Plug the phone once with OTG, tap below to run tcpip:5555 and auto-detect its Wi-Fi IP, then unplug OTG and tap Connect.",
-                    color = Muted, fontSize = 11.sp
-                )
-                QuickChip("Enable TCP/IP 5555 (via OTG)", Teal, !vm.busy) { vm.adbEnableTcpip() }
-                if (lastLine.startsWith("ERROR") || lastLine.startsWith("OK") || lastLine.startsWith("Wireless") || lastLine.startsWith("Target Wi-Fi")) {
-                    Text(
-                        lastLine,
-                        color = if (lastLine.startsWith("ERROR")) Color(0xFFFF4D6D) else Green,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Blue, fontWeight = FontWeight.Bold) } }
-    )
-}
-
 // ===================================================================== App Manager, Debloater & APK Backup
 
 @Composable
@@ -248,7 +197,7 @@ fun AppManagerDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                     Text(
                         when {
                             vm.busy -> "Loading apps..."
-                            !vm.hasAdbDevice() -> "No ADB device connected. Connect via USB OTG or Wireless ADB, then tap a filter above."
+                            !vm.hasAdbDevice() -> "No ADB device connected. Connect via USB OTG, enable USB Debugging, then tap a filter above."
                             else -> "No apps listed yet. Tap User / System / Disabled / All above."
                         },
                         color = Muted,
@@ -348,7 +297,7 @@ fun LogcatDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                     if (logLines.isEmpty()) {
                         Text(
                             if (vm.hasAdbDevice()) "Tap 'Errors (*:E)' or 'Crash + Boot' to capture bootloop / crash logs from the phone."
-                            else "No ADB device connected. Connect via USB OTG or Wireless ADB, then tap a capture button above.",
+                            else "No ADB device connected. Connect via USB OTG with USB Debugging enabled, then tap a capture button above.",
                             color = Color(0xFFCBD3F0), fontFamily = FontFamily.Monospace, fontSize = 10.sp
                         )
                     } else {
@@ -499,50 +448,6 @@ private fun parseHumanSize(raw: String): Long? {
         else -> s.toLongOrNull()
     }
     return bytes?.takeIf { it >= 0L }
-}
-
-// ===================================================================== Brand-wise Boot Mode & OTG Guide
-
-@Composable
-fun BootGuideDialog(onClose: () -> Unit) {
-    val guides = remember {
-        listOf(
-            "Xiaomi / Redmi / Poco" to "Fastboot: Power + Vol Down\nRecovery: Power + Vol Up",
-            "OnePlus / Oppo / Realme" to "Fastboot: Power + Vol Up + Vol Down (or Vol Down)\nRecovery: Power + Vol Down\nTip: Enable 'OTG Connection' in Settings on host phone!",
-            "Google Pixel / Nothing" to "Fastboot: Power + Vol Down\nRecovery: Enter Fastboot -> select 'Recovery mode'",
-            "Motorola" to "Fastboot: Power + Vol Down\nRecovery: Fastboot -> Vol keys to 'Recovery mode' -> Power",
-            "Samsung" to "Download Mode (Odin): Hold Vol Up + Vol Down while plugging USB\nNote: Samsung phones use Odin protocol, not Fastboot (ADB & Sideload still work!).",
-            "OTG Troubleshooting" to "• Use a good USB-C to C or OTG adapter (some charging cables have no data wires).\n• On Realme/Oppo/OnePlus/Vivo host phones, enable 'OTG Connection' in Settings.\n• For ADB, unlock target screen and tap 'Always allow USB debugging'."
-        )
-    }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Boot Mode & OTG Guide", color = Ink, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                for ((brand, tip) in guides) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(LocalFairy.current.surface)
-                            .padding(10.dp)
-                    ) {
-                        Text(brand, color = Blue, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Spacer(Modifier.height(3.dp))
-                        Text(tip, color = Ink, fontSize = 12.sp)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Got it", color = Blue, fontWeight = FontWeight.Bold) } }
-    )
 }
 
 // ===================================================================== One-Tap GSI Flash Wizard Tab

@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
@@ -53,6 +52,7 @@ import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FolderZip
@@ -68,7 +68,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.ViewQuilt
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -119,7 +118,7 @@ import com.fairyteam.fairyflasherx.io.PartitionGuess
 import com.fairyteam.fairyflasherx.script.describeStep
 import com.fairyteam.fairyflasherx.usb.LinkKind
 
-enum class Screen { Home, Adb, Fastboot, Rom, Devices, About, Themes }
+enum class Screen { Home, Adb, Fastboot, Rom, Devices, Guide, About, Themes }
 
 // ===================================================================== splash
 
@@ -169,12 +168,14 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
                 vm.refreshInfo()
             }
             Spacer(Modifier.width(8.dp))
+            GlassIconButton(Icons.Default.MenuBook) { go(Screen.Guide) }
+            Spacer(Modifier.width(8.dp))
             GlassIconButton(Icons.Default.Palette) { go(Screen.Themes) }
             Spacer(Modifier.width(8.dp))
             GlassIconButton(Icons.Default.Info) { go(Screen.About) }
         }
     ) {
-        DeviceStatusCard(vm)
+        DeviceStatusCard(vm) { go(Screen.Guide) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             HomeTile("ADB Tools", "Manage your device", Icons.Default.Terminal, Color(0xFF4F7BFF), Color(0xFF8B7BFF), Modifier.weight(1f)) { go(Screen.Adb) }
             HomeTile("Fastboot Tools", "Bootloader & flash", Icons.Default.FlashOn, Color(0xFFF07BE6), Color(0xFFB98BFF), Modifier.weight(1f)) { go(Screen.Fastboot) }
@@ -183,6 +184,12 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
             HomeTile("ROM Flasher", "Images, scripts, sideload", Icons.Default.Memory, Color(0xFF30D5C8), Color(0xFF5CE0F0), Modifier.weight(1f)) { go(Screen.Rom) }
             HomeTile("Device Manager", "Connected devices", Icons.Default.Devices, Color(0xFF9D82F2), Color(0xFFC2A6FF), Modifier.weight(1f)) { go(Screen.Devices) }
         }
+        ToolRow(
+            Icons.Default.MenuBook,
+            "How to Use & Flashing Guide",
+            "Step-by-step instructions for every tool, OTG setup & ROM flashing",
+            Teal
+        ) { go(Screen.Guide) }
         GlassCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Security, null, tint = Blue, modifier = Modifier.size(28.dp))
@@ -201,24 +208,20 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
 }
 
 @Composable
-fun DeviceStatusCard(vm: FlasherViewModel) {
-    var showGuide by remember { mutableStateOf(false) }
+fun DeviceStatusCard(vm: FlasherViewModel, openGuide: () -> Unit) {
     val primary = vm.devices.firstOrNull()
     val permitted = primary != null && primary.permitted
-    val wifiOnly = primary == null && vm.wirelessConnected
     val statusText = when {
-        wifiOnly -> "Connected (Wi-Fi)"
         primary == null -> "No device"
         !permitted -> "Permission needed"
         else -> "Connected"
     }
     val dot = when {
-        wifiOnly -> Green
         primary == null -> Color(0xFFB0B7CC)
         !permitted -> Amber
         else -> Green
     }
-    val isAdb = (permitted && primary != null && primary.kind == LinkKind.ADB) || wifiOnly
+    val isAdb = permitted && primary != null && primary.kind == LinkKind.ADB
     val isFb = permitted && primary != null && primary.kind == LinkKind.FASTBOOT
     val info = vm.info
     val lowBatt = vm.lowBatteryWarning()
@@ -236,7 +239,7 @@ fun DeviceStatusCard(vm: FlasherViewModel) {
             Box(
                 Modifier.size(46.dp).background(Brush.linearGradient(listOf(LocalFairy.current.iconBase, Cyan.copy(alpha = 0.4f))), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
-            ) { Icon(if (wifiOnly) Icons.Default.Wifi else Icons.Default.PhoneAndroid, null, tint = Blue, modifier = Modifier.size(26.dp)) }
+            ) { Icon(Icons.Default.PhoneAndroid, null, tint = Blue, modifier = Modifier.size(26.dp)) }
         }
         Spacer(Modifier.height(14.dp))
         HorizontalDivider(color = LocalFairy.current.divider)
@@ -247,7 +250,7 @@ fun DeviceStatusCard(vm: FlasherViewModel) {
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth()) {
-            StatusItem("ADB Status", if (wifiOnly) "Online (Wi-Fi)" else if (isAdb) "Online" else "Offline", Modifier.weight(1f), if (isAdb) Green else Amber)
+            StatusItem("ADB Status", if (isAdb) "Online" else "Offline", Modifier.weight(1f), if (isAdb) Green else Amber)
             StatusItem("Fastboot Status", if (isFb) "Online" else "Offline", Modifier.weight(1f), if (isFb) Green else Amber)
         }
         if (info.state.isNotEmpty()) {
@@ -262,19 +265,18 @@ fun DeviceStatusCard(vm: FlasherViewModel) {
             Spacer(Modifier.height(12.dp))
             PrimaryButton("Grant USB permission") { vm.requestPermission() }
         }
-        if (primary == null && !wifiOnly) {
+        if (primary == null) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "Connect the target phone with a USB OTG cable (or use Wireless ADB). For ADB turn on USB debugging; for fastboot boot to bootloader.",
+                "Connect the target phone with a USB OTG cable. For ADB turn on USB debugging; for fastboot boot to bootloader.",
                 color = Muted, fontSize = 12.sp
             )
             Spacer(Modifier.height(6.dp))
             Row {
-                QuickChip("Boot Mode & OTG Guide", Blue, true) { showGuide = true }
+                QuickChip("How to Use & OTG Guide", Blue, true, openGuide)
             }
         }
     }
-    if (showGuide) BootGuideDialog { showGuide = false }
 }
 
 @Composable
@@ -323,18 +325,9 @@ fun AdbScreen(vm: FlasherViewModel, back: () -> Unit) {
     val savePull = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.adbPull(pullPath, uri)
     }
-    val saveShot = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
-        if (uri != null) vm.adbCaptureScreenshot(uri)
-    }
 
-    PageScaffold("ADB Tools", "USB OTG  •  Wi-Fi  •  Debloat  •  Logs", back) {
-        ToolRow(Icons.Default.Search, "Detect Device", "Check ADB connection (USB or Wi-Fi)", Blue) { vm.adbDetect() }
-        ToolRow(
-            Icons.Default.Wifi,
-            "Wireless ADB (Wi-Fi)",
-            if (vm.wirelessConnected) "Connected: ${vm.wirelessEndpoint}" else "Connect by IP:Port or enable tcpip 5555 via OTG",
-            if (vm.wirelessConnected) Green else Teal
-        ) { dialog = "wifi" }
+    PageScaffold("ADB Tools", "USB OTG  •  Apps  •  Debloat  •  Logs", back) {
+        ToolRow(Icons.Default.Search, "Detect Device", "Check USB OTG ADB connection", Blue) { vm.adbDetect() }
         ToolRow(Icons.Default.RestartAlt, "Reboot", "Reboot device (system / recovery / bootloader)", Violet) { dialog = "reboot" }
         ToolRow(Icons.Default.InstallMobile, "Install APK / Split APK", "Supports .apk, .apks, .xapk and .apkm bundles", Blue) {
             pickApk.safeLaunch(arrayOf("*/*")) { vm.addLog(it) }
@@ -344,20 +337,11 @@ fun AdbScreen(vm: FlasherViewModel, back: () -> Unit) {
         }
         ToolRow(Icons.Default.Terminal, "Shell Commands", "Run custom commands with history & presets", Teal) { dialog = "shell" }
         ToolRow(Icons.Default.BugReport, "Logcat & Crash Capture", "Capture bootloop errors, dmesg & export .txt", Amber) { dialog = "logcat" }
-        ToolRow(Icons.Default.CameraAlt, "Capture Screenshot", "Save target phone screen as lossless PNG", Blue) {
-            if (!vm.hasAdbDevice()) {
-                vm.addLog("No ADB device connected. Connect via USB OTG or Wireless ADB first.")
-                vm.showLog = true
-            } else {
-                saveShot.safeLaunch("screenshot_${System.currentTimeMillis()}.png") { vm.addLog(it) }
-            }
-        }
         ToolRow(Icons.Default.Folder, "File Transfer", "Push / pull files", Violet) { dialog = "files" }
         ConsoleBar(vm)
     }
 
     when (dialog) {
-        "wifi" -> WirelessAdbDialog(vm) { dialog = "" }
         "reboot" -> AlertDialog(
             onDismissRequest = { dialog = "" },
             title = { Text("Reboot device", color = Ink, fontWeight = FontWeight.Bold) },
@@ -883,38 +867,24 @@ fun SideloadTab(vm: FlasherViewModel) {
 // ===================================================================== Device manager
 
 @Composable
-fun DevicesScreen(vm: FlasherViewModel, back: () -> Unit) {
-    var showGuide by remember { mutableStateOf(false) }
+fun DevicesScreen(vm: FlasherViewModel, back: () -> Unit, openGuide: () -> Unit) {
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.adbInstall(uri)
     }
     PageScaffold("Device Manager", "Connected devices", back) {
-        if (vm.devices.isEmpty() && !vm.wirelessConnected) {
+        if (vm.devices.isEmpty()) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Usb, null, tint = Muted, modifier = Modifier.size(34.dp))
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text("No device detected", color = Ink, fontWeight = FontWeight.Bold)
-                        Text("Connect a phone with a USB OTG cable or Wireless ADB", color = Muted, fontSize = 12.sp)
+                        Text("Connect a phone with a USB OTG cable", color = Muted, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row {
-                    QuickChip("Boot Mode & OTG Guide", Blue, true) { showGuide = true }
-                }
-            }
-        }
-        if (vm.wirelessConnected) {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Wifi, null, tint = Green, modifier = Modifier.size(34.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(vm.info.model.ifEmpty { "Wireless ADB" }, color = Ink, fontWeight = FontWeight.Bold)
-                        Text("ADB over Wi-Fi  •  ${vm.wirelessEndpoint}", color = Muted, fontSize = 12.sp)
-                    }
-                    TextButton(onClick = { vm.adbDisconnectWireless() }) { Text("Disconnect", color = Color(0xFFFF4D6D), fontSize = 12.sp) }
+                    QuickChip("How to Use & OTG Guide", Blue, true, openGuide)
                 }
             }
         }
@@ -952,7 +922,6 @@ fun DevicesScreen(vm: FlasherViewModel, back: () -> Unit) {
         }
         ConsoleBar(vm)
     }
-    if (showGuide) BootGuideDialog { showGuide = false }
 }
 
 @Composable
@@ -969,7 +938,7 @@ fun QuickAction(text: String, icon: ImageVector, modifier: Modifier, onClick: ()
 // ===================================================================== About
 
 @Composable
-fun AboutScreen(back: () -> Unit, openThemes: () -> Unit) {
+fun AboutScreen(back: () -> Unit, openThemes: () -> Unit, openGuide: () -> Unit) {
     val uri = LocalUriHandler.current
     val ctx = LocalContext.current
     val appVersion = remember(ctx) {
@@ -986,6 +955,8 @@ fun AboutScreen(back: () -> Unit, openThemes: () -> Unit) {
             AboutRow("Built by", "@yooitachiijod", null)
             HorizontalDivider(color = LocalFairy.current.divider)
             AboutRow("Telegram", "Join Channel") { uri.openUri("https://t.me/FairysTeamBase") }
+            HorizontalDivider(color = LocalFairy.current.divider)
+            AboutRow("How to Use", "Step-by-step Guide") { openGuide() }
             HorizontalDivider(color = LocalFairy.current.divider)
             AboutRow("Theme", LocalFairy.current.name) { openThemes() }
             HorizontalDivider(color = LocalFairy.current.divider)

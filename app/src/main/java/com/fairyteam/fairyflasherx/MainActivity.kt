@@ -62,6 +62,7 @@ import com.fairyteam.fairyflasherx.ui.ThemesScreen
 import com.fairyteam.fairyflasherx.ui.DevicesScreen
 import com.fairyteam.fairyflasherx.ui.FastbootScreen
 import com.fairyteam.fairyflasherx.ui.GlassBackground
+import com.fairyteam.fairyflasherx.ui.GuideScreen
 import com.fairyteam.fairyflasherx.ui.HashVerifierDialog
 import com.fairyteam.fairyflasherx.ui.HomeScreen
 import com.fairyteam.fairyflasherx.ui.LogDialog
@@ -192,8 +193,9 @@ fun FairyApp(vm: FlasherViewModel) {
                                             screen = Screen.Rom
                                         }
                                         Screen.Rom -> RomScreen(vm, romTab, { romTab = it }) { screen = Screen.Home }
-                                        Screen.Devices -> DevicesScreen(vm) { screen = Screen.Home }
-                                        Screen.About -> AboutScreen({ screen = Screen.Home }) { screen = Screen.Themes }
+                                        Screen.Devices -> DevicesScreen(vm, { screen = Screen.Home }) { screen = Screen.Guide }
+                                        Screen.Guide -> GuideScreen { screen = Screen.Home }
+                                        Screen.About -> AboutScreen({ screen = Screen.Home }, { screen = Screen.Themes }) { screen = Screen.Guide }
                                         Screen.Themes -> ThemesScreen(themeId, { id ->
                                             themeId = id
                                             prefs.edit().putString("theme", id).apply()

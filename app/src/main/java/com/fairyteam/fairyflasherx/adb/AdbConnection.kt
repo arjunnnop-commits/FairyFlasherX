@@ -29,7 +29,7 @@ private const val MAX_PAYLOAD = 256 * 1024
 class AdbMessage(val cmd: Int, val arg0: Int, val arg1: Int, val data: ByteArray)
 
 /**
- * Minimal ADB client over USB OTG or Wireless TCP. Everything is synchronous and single threaded:
+ * Minimal ADB client over USB OTG. Everything is synchronous and single threaded:
  * one stream is used at a time, which is all the flasher needs.
  */
 class AdbConnection(
@@ -224,36 +224,6 @@ class AdbConnection(
         }
     }
 
-    /** Switches the target device's adbd to listen on TCP [port] (default 5555) for Wireless ADB. */
-    fun enableTcpip(port: Int = 5555): String {
-        val s = openStream("tcpip:$port", 15_000)
-        val out = java.io.ByteArrayOutputStream()
-        try {
-            val buf = ByteArray(256)
-            while (true) {
-                val n = try { s.read(buf, 0, buf.size, 8_000) } catch (_: IOException) { -1 }
-                if (n < 0) break
-                out.write(buf, 0, n)
-            }
-        } finally {
-            s.close()
-        }
-        return String(out.toByteArray(), Charsets.UTF_8).trim()
-    }
-
-    /** Returns the target device's Wi-Fi IPv4 address if available. */
-    fun getWifiIp(): String? {
-        val out = try {
-            shell("ip -f inet addr show wlan0 2>/dev/null || ip route 2>/dev/null", 10_000L)
-        } catch (_: Exception) {
-            return null
-        }
-        val m = Regex("\\binet\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)").find(out)
-            ?: Regex("\\bsrc\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)").find(out)
-        val ip = m?.groupValues?.getOrNull(1)
-        return if (ip != null && !ip.startsWith("127.")) ip else null
-    }
-
     /** Lists installed packages by filter: "user", "system", "disabled", or "all". */
     fun listPackages(filter: String = "user"): List<String> {
         val flag = when (filter) {
@@ -276,18 +246,6 @@ class AdbConnection(
             }
         }
         return null
-    }
-
-    /** Captures target screenshot to a temporary file and pulls it losslessly over sync:. */
-    fun captureScreenshot(out: OutputStream, onProgress: (Long, Long) -> Unit) {
-        val tmp = "/data/local/tmp/fairy_shot.png"
-        val res = shell("screencap -p $tmp && echo OK", 30_000L)
-        if (!res.contains("OK")) throw IOException("Screenshot failed: ${res.trim()}")
-        try {
-            pull(tmp, out, onProgress)
-        } finally {
-            try { shell("rm -f $tmp", 10_000L) } catch (_: Exception) {}
-        }
     }
 
     /** Captures logcat / crash / dmesg output for bootloop debugging. */
