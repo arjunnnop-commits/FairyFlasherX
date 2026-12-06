@@ -154,6 +154,7 @@ class FlashForegroundService : Service() {
     companion object {
         private const val LEGACY_CHANNEL_ID = "fairy_flash_ops"
         private const val CHANNEL_ID = "fairy_flash_live"
+        private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
         private const val NOTIF_ID = 4101
         private const val ACCENT_CYAN = 0xFF00C2FF.toInt()
         const val ACTION_STOP = "com.fairyteam.fairyflasherx.ACTION_STOP_OP"
@@ -330,9 +331,15 @@ class FlashForegroundService : Service() {
                 builder.setShortCriticalText(if (pct >= 0) "$pct%" else "Flash")
                 builder.addExtras(
                     Bundle().apply {
-                        putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                        putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
                     }
                 )
+                try {
+                    builder.javaClass
+                        .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                        .invoke(builder, true)
+                } catch (_: Throwable) {
+                }
             } catch (_: Throwable) {
                 // Graceful fallback to standard progress bar if an OEM strips API 36 methods
                 if (pct >= 0) {
