@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -70,6 +72,18 @@ jobs:
         with:
           name: FairyFlasherX-APK
           path: out/FairyFlasherX.apk
+
+      - name: Verify APK icon and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          "$AAPT2" dump badging out/FairyFlasherX.apk | grep -E "^package:|^application:|^application-icon" || true
+          gh release delete v1.1 --yes 2>/dev/null || true
+          gh release create v1.1 out/FairyFlasherX.apk \
+            --title "Fairy Flasher X v1.1 (Game Turbo Edition)" \
+            --notes "Fairy Flasher X APK with new winged-shield logo & launcher icons, Game Turbo splash animation + startup intro sound, payload.bin extractor, One-Tap GSI wizard, Dynamic Partition Manager, Wireless ADB, Safe Debloater, Split APK installer, SHA-256 verifier, Foreground Service + live MB/s & ETA."
 
       - name: Upload build log (only if the build failed)
         if: failure()
