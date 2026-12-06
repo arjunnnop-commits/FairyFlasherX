@@ -62,10 +62,6 @@ class FlashForegroundService : Service() {
     }
 
     private fun ensureMediaSession(): MediaSession? {
-        if (!isNativeIslandEnabled(this)) {
-            releaseMediaSession()
-            return null
-        }
         val existing = mediaSession
         if (existing != null) return existing
         return try {
@@ -213,8 +209,6 @@ class FlashForegroundService : Service() {
     }
 
     companion object {
-        private const val PREFS_NAME = "fairy_prefs"
-        private const val PREF_NATIVE_ISLAND = "native_island_enabled"
         private const val CHANNEL_ID = "fairy_flash_ops"
         private const val NOTIF_ID = 4101
         private const val PROGRESS_DURATION_MS = 100_000L
@@ -239,23 +233,6 @@ class FlashForegroundService : Service() {
 
         @Volatile
         private var lastUpdateMs = 0L
-
-        fun isNativeIslandEnabled(ctx: Context): Boolean {
-            return try {
-                ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getBoolean(PREF_NATIVE_ISLAND, true)
-            } catch (_: Throwable) {
-                true
-            }
-        }
-
-        fun setNativeIslandEnabled(ctx: Context, enabled: Boolean) {
-            try {
-                ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putBoolean(PREF_NATIVE_ISLAND, enabled).apply()
-            } catch (_: Throwable) {
-            }
-        }
 
         private fun handleStopSignal() {
             onStopRequested?.invoke()

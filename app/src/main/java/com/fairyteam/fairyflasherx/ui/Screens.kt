@@ -110,7 +110,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fairyteam.fairyflasherx.FlashForegroundService
 import com.fairyteam.fairyflasherx.FlashMode
 import com.fairyteam.fairyflasherx.FlasherViewModel
 import com.fairyteam.fairyflasherx.R
@@ -191,7 +190,6 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
             "Step-by-step instructions for every tool, OTG setup & ROM flashing",
             Teal
         ) { go(Screen.Guide) }
-        NativeIslandCard()
         GlassCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Security, null, tint = Blue, modifier = Modifier.size(28.dp))
@@ -206,46 +204,6 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
             }
         }
         ConsoleBar(vm)
-    }
-}
-
-@Composable
-fun NativeIslandCard() {
-    val ctx = LocalContext.current
-    var enabled by remember { mutableStateOf(FlashForegroundService.isNativeIslandEnabled(ctx)) }
-
-    GlassCard(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .background(
-                        Brush.linearGradient(listOf(LocalFairy.current.iconBase, Blue.copy(alpha = 0.26f))),
-                        RoundedCornerShape(14.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.AutoAwesome, null, tint = Blue, modifier = Modifier.size(22.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Dynamic Island Sync", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text(
-                    if (enabled) "Shows live partition, %, MB/s & ETA in your phone's built-in Dynamic Island"
-                    else "Uses standard progress notification during flashing",
-                    color = Muted,
-                    fontSize = 11.sp
-                )
-            }
-            Switch(
-                checked = enabled,
-                onCheckedChange = { want ->
-                    enabled = want
-                    FlashForegroundService.setNativeIslandEnabled(ctx, want)
-                },
-                colors = SwitchDefaults.colors(checkedTrackColor = Blue)
-            )
-        }
     }
 }
 

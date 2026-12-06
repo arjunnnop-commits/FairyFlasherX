@@ -283,7 +283,7 @@ fun GuideScreen(back: () -> Unit) {
                     Text("Golden Rules — Never Brick Your Phone", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                GuideBullet("Never unplug mid-flash", "Wait until the progress card closes and log shows 'OK - done'. Long flashes stay alive via WakeLock and sync live partition, %, MB/s & ETA straight into your phone's built-in Dynamic Island / Live Alerts when 'Dynamic Island Sync' is ON.")
+                GuideBullet("Never unplug mid-flash", "Wait until the progress card closes and log shows 'OK - done'. Long flashes stay alive via WakeLock and automatically sync live partition, %, MB/s & ETA straight into your phone's built-in Dynamic Island / Live Alerts.")
                 GuideBullet("Always verify device codename", "Never flash another model's ROM or `preloader` / `xbl` / `abl` images.")
                 GuideBullet("Never lock bootloader on custom ROM", "Locking bootloader with a modified boot, recovery, or custom ROM will stop the phone from booting.")
                 GuideBullet("Watch Anti-Rollback (ARB)", "On Xiaomi/Redmi/Poco, never downgrade to a ROM with a lower ARB index than your device.")
