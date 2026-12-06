@@ -321,7 +321,12 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         onMain { logLines = emptyList() }
     }
 
-    private fun postProgress(fraction: Float, text: String) {
+    private fun postProgress(
+        fraction: Float,
+        text: String,
+        islandTitle: String = text.ifBlank { busyTitle },
+        islandSub: String = if (text.isNotBlank() && text != busyTitle) busyTitle else ""
+    ) {
         val safe = if (fraction.isNaN() || fraction.isInfinite()) -1f
         else if (fraction < 0f) -1f
         else fraction.coerceIn(0f, 1f)
@@ -332,13 +337,15 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             progressValue = safe
             progressLabel = text
         }
-        FlashForegroundService.update(app, busyTitle, text, safe)
+        FlashForegroundService.update(app, islandTitle, islandSub, safe)
     }
 
     private fun postByteProgress(done: Long, total: Long, fraction: Float, text: String) {
         val rate = meter.format(done, total)
         val label = if (rate.isNotEmpty()) "$text  •  $rate" else text
-        postProgress(fraction, label)
+        val islandTitle = text.ifBlank { busyTitle }
+        val islandSub = rate.ifEmpty { busyTitle }
+        postProgress(fraction, label, islandTitle, islandSub)
     }
 
     fun hostBatteryPercent(): Int {
@@ -1397,13 +1404,14 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     val maxDl = fb.getMaxDownload()
                     val targets = FastbootFlasher.resolvePartitions(fb, item.partition, slot)
+                    val showPart = item.partition.removeSuffix("_ab")
                     for ((ti, target) in targets.withIndex()) {
                         addLog("[" + (n + 1) + "/" + chosen.size + "] " + item.file.name + " -> " + target + " (" + formatSize(src.size) + ")")
                         fb = FastbootFlasher.flash(
                             fb, target, src, maxDl, s.cancel,
                             { d, t ->
                                 val part = if (t > 0) (ti + d.toFloat() / t) / targets.size else 0f
-                                postByteProgress(d, t, (n + part) / chosen.size, "Flashing $target")
+                                postByteProgress(d, t, (n + part) / chosen.size, "Flashing $showPart")
                             },
                             { msg -> addLog(msg) },
                             { s.reconnectFastboot(60_000L) }
@@ -1452,13 +1460,14 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     val targets = FastbootFlasher.resolvePartitions(fb, part, slot)
                     val maxDl = fb.getMaxDownload()
+                    val showPart = part.removeSuffix("_ab")
                     for ((ti, target) in targets.withIndex()) {
                         addLog("Flashing " + imageName + " -> " + target + " (" + formatSize(src.size) + ")")
                         fb = FastbootFlasher.flash(
                             fb, target, src, maxDl, s.cancel,
                             { d, t ->
                                 val p = if (t > 0) (ti + d.toFloat() / t) / targets.size else 0f
-                                postByteProgress(d, t, p, "Flashing $target")
+                                postByteProgress(d, t, p, "Flashing $showPart")
                             },
                             { msg -> addLog(msg) },
                             { s.reconnectFastboot(60_000L) }
@@ -1713,8 +1722,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             UriImageSource(app.contentResolver, uri).use { src ->
                 addLog("Sending " + formatSize(src.size) + " to the recovery")
                 c.sideload(src) { d, t ->
-                    val pct = if (t > 0) d * 100 / t else 0L
-                    postByteProgress(d, t, if (t > 0) d.toFloat() / t else -1f, "Sideloading $pct%")
+                    postByteProgress(d, t, if (t > 0) d.toFloat() / t else -1f, "Sideloading $sideloadName")
                 }
             }
             addLog("Transfer finished. Follow the recovery screen on the phone.")
@@ -1850,7 +1858,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                             fb, target, imgSrc, maxDl, s.cancel,
                             { d, t ->
                                 val p = if (t > 0) (ti + d.toFloat() / t) / targets.size else 0f
-                                postByteProgress(d, t, p, "Flashing $target")
+                                postByteProgress(d, t, p, "Flashing ${part.name}")
                             },
                             { msg -> addLog(msg) },
                             { s.reconnectFastboot(60_000L) }
@@ -1951,7 +1959,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                             addLog("Flashing $gsiVbmetaName -> $t")
                             fb = FastbootFlasher.flash(
                                 fb, t, patched, maxDl, s.cancel,
-                                { d, tot -> postByteProgress(d, tot, if (tot > 0) d.toFloat() / tot else -1f, "Flashing $t") },
+                                { d, tot -> postByteProgress(d, tot, if (tot > 0) d.toFloat() / tot else -1f, "Flashing vbmeta") },
                                 { msg -> addLog(msg) },
                                 { s.reconnectFastboot(60_000L) }
                             )
@@ -1998,7 +2006,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                             fb, target, src, maxDl, s.cancel,
                             { d, tot ->
                                 val p = if (tot > 0) (ti + d.toFloat() / tot) / targets.size else 0f
-                                postByteProgress(d, tot, p, "Flashing GSI ($target)")
+                                postByteProgress(d, tot, p, "Flashing system")
                             },
                             { msg -> addLog(msg) },
                             { s.reconnectFastboot(60_000L) }

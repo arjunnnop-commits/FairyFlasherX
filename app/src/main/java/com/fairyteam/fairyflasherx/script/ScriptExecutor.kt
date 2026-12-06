@@ -102,13 +102,14 @@ class ScriptExecutor(private val host: ScriptHost, private val cancel: CancelTok
                         }
                         val maxDl = fb.getMaxDownload()
                         val targets = FastbootFlasher.resolvePartitions(fb, st.partition, st.slot)
+                        val showPart = st.partition.removeSuffix("_ab")
                         for ((ti, target) in targets.withIndex()) {
                             host.log("   " + f.name + " -> " + target + " (" + formatSize(src.size) + ")")
                             fb = FastbootFlasher.flash(
                                 fb, target, src, maxDl, cancel,
                                 { done, total ->
                                     val p = if (total > 0) (ti + done.toFloat() / total) / targets.size else 0f
-                                    host.byteProgress(done, total, (i + p) / n, "$label $target")
+                                    host.byteProgress(done, total, (i + p) / n, "Flashing $showPart")
                                 },
                                 { msg -> host.log(msg) },
                                 { host.reconnectFastboot(60_000L) }
@@ -146,7 +147,7 @@ class ScriptExecutor(private val host: ScriptHost, private val cancel: CancelTok
                             }
                             fb.sendData(buf, 0, chunk)
                             pos += chunk
-                            host.byteProgress(pos, total, (i + if (total > 0) pos.toFloat() / total else 0f) / n, "$label wipe-super")
+                            host.byteProgress(pos, total, (i + if (total > 0) pos.toFloat() / total else 0f) / n, "Wiping super")
                         }
                         fb.endDownload()
                         fb.command("update-super:$superName:wipe", 600_000L)
@@ -200,7 +201,7 @@ class ScriptExecutor(private val host: ScriptHost, private val cancel: CancelTok
                         waitFb = 20_000L
                         FastbootFlasher.bootImage(fb, src, cancel) { done, total ->
                             val p = if (total > 0) done.toFloat() / total else 0f
-                            host.byteProgress(done, total, (i + p) / n, label)
+                            host.byteProgress(done, total, (i + p) / n, "Booting ${f.name}")
                         }
                     }
                 }
@@ -234,7 +235,7 @@ class ScriptExecutor(private val host: ScriptHost, private val cancel: CancelTok
                         waitAdb = 20_000L
                         c.sideload(src) { done, total ->
                             val p = if (total > 0) done.toFloat() / total else 0f
-                            host.byteProgress(done, total, (i + p) / n, label + " sideload")
+                            host.byteProgress(done, total, (i + p) / n, "Sideloading ${f.name}")
                         }
                     }
                     host.closeAdb()
@@ -252,7 +253,7 @@ class ScriptExecutor(private val host: ScriptHost, private val cancel: CancelTok
                         waitAdb = 20_000L
                         c.push(src, st.remote) { done, total ->
                             val p = if (total > 0) done.toFloat() / total else 0f
-                            host.byteProgress(done, total, (i + p) / n, label + " push")
+                            host.byteProgress(done, total, (i + p) / n, "Pushing ${f.name}")
                         }
                     }
                 }
