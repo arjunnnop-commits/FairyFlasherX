@@ -124,7 +124,7 @@ fun FairyApp(vm: FlasherViewModel) {
 
     LaunchedEffect(showSplash) {
         if (showSplash) {
-            delay(2350)
+            delay(2650)
             showSplash = false
         }
     }
