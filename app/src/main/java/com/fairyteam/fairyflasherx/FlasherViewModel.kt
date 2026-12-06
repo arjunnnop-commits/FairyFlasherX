@@ -670,7 +670,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         return Pair(host, port)
     }
 
-    private fun launchOp(title: String, quiet: Boolean = false, block: (Session) -> Unit) {
+    private fun launchOp(title: String, quiet: Boolean = false, block: suspend (Session) -> Unit) {
         if (busy) {
             addLog("Another operation is still running")
             return
