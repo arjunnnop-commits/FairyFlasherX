@@ -261,16 +261,18 @@ object PayloadExtractor {
         }
 
         fun readBytes(): ByteArray {
-            val len = readVarint().toInt()
-            if (len < 0 || pos + len > end) throw IOException("Malformed protobuf length-delimited field")
+            val rawLen = readVarint()
+            if (rawLen < 0L || rawLen > (end - pos).toLong()) throw IOException("Malformed protobuf length-delimited field")
+            val len = rawLen.toInt()
             val out = data.copyOfRange(pos, pos + len)
             pos += len
             return out
         }
 
         fun subReader(): ProtoReader {
-            val len = readVarint().toInt()
-            if (len < 0 || pos + len > end) throw IOException("Malformed protobuf sub-message")
+            val rawLen = readVarint()
+            if (rawLen < 0L || rawLen > (end - pos).toLong()) throw IOException("Malformed protobuf sub-message")
+            val len = rawLen.toInt()
             val sub = ProtoReader(data, pos, pos + len)
             pos += len
             return sub
@@ -281,9 +283,9 @@ object PayloadExtractor {
                 0 -> readVarint()
                 1 -> pos += 8
                 2 -> {
-                    val len = readVarint().toInt()
-                    if (len < 0 || pos + len > end) throw IOException("Malformed protobuf skip")
-                    pos += len
+                    val rawLen = readVarint()
+                    if (rawLen < 0L || rawLen > (end - pos).toLong()) throw IOException("Malformed protobuf skip")
+                    pos += rawLen.toInt()
                 }
                 5 -> pos += 4
                 else -> throw IOException("Unsupported protobuf wire type: $wireType")

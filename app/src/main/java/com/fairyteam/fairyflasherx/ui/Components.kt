@@ -449,10 +449,10 @@ fun LogDialog(vm: FlasherViewModel) {
         },
         confirmButton = { TextButton(onClick = { vm.showLog = false }) { Text("Close", color = Blue, fontWeight = FontWeight.Bold) } },
         dismissButton = {
-            Row {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(onClick = { clipboard.setText(AnnotatedString(vm.fullLogForExport())) }) { Text("Copy", color = Muted) }
                 TextButton(onClick = { shareText(ctx, "Fairy Flasher X Log", vm.fullLogForExport()) }) { Text("Share", color = Muted) }
-                TextButton(onClick = { saveLog.launch("fairy_flasher_log.txt") }) { Text("Save", color = Blue) }
+                TextButton(onClick = { saveLog.safeLaunch("fairy_flasher_log.txt") { vm.addLog(it) } }) { Text("Save", color = Blue) }
                 TextButton(onClick = { vm.clearLog() }) { Text("Clear", color = Muted) }
             }
         }

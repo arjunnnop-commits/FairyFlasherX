@@ -13,11 +13,14 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 
 /**
  * Keeps long USB OTG flashes, sideloads, and payload extractions alive in the background with a
  * partial CPU WakeLock and a persistent progress notification (with a Stop button).
+ *
+ * Uses regular [Context.startService] from the foreground Activity and promotes itself via
+ * [ServiceCompat.startForeground] only while [active] is true, completely preventing Android's
+ * `ForegroundServiceDidNotStartInTimeException` if an operation finishes or fails immediately.
  */
 class FlashForegroundService : Service() {
 
@@ -34,7 +37,7 @@ class FlashForegroundService : Service() {
             wl.setReferenceCounted(false)
             wl.acquire(60L * 60_000L) // 1 hour safety ceiling
             wakeLock = wl
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             // ignore if WakeLock unavailable
         }
     }
@@ -43,13 +46,19 @@ class FlashForegroundService : Service() {
         val action = intent?.action
         if (action == ACTION_STOP) {
             onStopRequested?.invoke()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // If the operation already completed or failed before onStartCommand ran, exit cleanly.
+        if (!active) {
+            stopSelf()
             return START_NOT_STICKY
         }
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Fairy Flasher X"
         val label = intent?.getStringExtra(EXTRA_LABEL) ?: "Running..."
         val progress = intent?.getFloatExtra(EXTRA_PROGRESS, -1f) ?: -1f
-        val notif = buildNotification(this, title, label, progress)
         try {
+            val notif = buildNotification(this, title, label, progress)
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else {
@@ -57,8 +66,9 @@ class FlashForegroundService : Service() {
             }
             ServiceCompat.startForeground(this, NOTIF_ID, notif, fgsType)
             running = true
-        } catch (e: Exception) {
-            // Android 12+ may restrict starting FGS if app was already backgrounded
+        } catch (_: Throwable) {
+            // Fall back gracefully without crashing if OEM/OS restricts FGS promotion.
+            running = false
             stopSelf()
         }
         return START_NOT_STICKY
@@ -67,8 +77,12 @@ class FlashForegroundService : Service() {
     override fun onDestroy() {
         running = false
         try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
+        }
+        try {
             wakeLock?.let { if (it.isHeld) it.release() }
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
         }
         wakeLock = null
         super.onDestroy()
@@ -77,13 +91,16 @@ class FlashForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "fairy_flash_ops"
         private const val NOTIF_ID = 4101
-        private const val ACTION_STOP = "com.fairyteam.fairyflasherx.ACTION_STOP_OP"
+        const val ACTION_STOP = "com.fairyteam.fairyflasherx.ACTION_STOP_OP"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_LABEL = "label"
         private const val EXTRA_PROGRESS = "progress"
 
         @Volatile
         var onStopRequested: (() -> Unit)? = null
+
+        @Volatile
+        private var active = false
 
         @Volatile
         private var running = false
@@ -93,17 +110,20 @@ class FlashForegroundService : Service() {
 
         private fun ensureChannel(ctx: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                    val ch = NotificationChannel(
-                        CHANNEL_ID,
-                        "Flashing & Transfer Progress",
-                        NotificationManager.IMPORTANCE_LOW
-                    ).apply {
-                        description = "Keeps USB flashes, sideloads and extractions alive while running."
-                        setShowBadge(false)
+                try {
+                    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                        val ch = NotificationChannel(
+                            CHANNEL_ID,
+                            "Flashing & Transfer Progress",
+                            NotificationManager.IMPORTANCE_LOW
+                        ).apply {
+                            description = "Keeps USB flashes, sideloads and extractions alive while running."
+                            setShowBadge(false)
+                        }
+                        nm.createNotificationChannel(ch)
                     }
-                    nm.createNotificationChannel(ch)
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -115,8 +135,12 @@ class FlashForegroundService : Service() {
             val openPi = PendingIntent.getActivity(
                 ctx, 0, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val stopIntent = Intent(ctx, FlashForegroundService::class.java).setAction(ACTION_STOP)
-            val stopPi = PendingIntent.getService(
+            // Route Stop through MainActivity (singleTask) so Android 8+ never blocks background service intents.
+            val stopIntent = Intent(ctx, MainActivity::class.java).apply {
+                action = ACTION_STOP
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val stopPi = PendingIntent.getActivity(
                 ctx, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
@@ -137,35 +161,37 @@ class FlashForegroundService : Service() {
 
         fun start(ctx: Context, title: String, label: String = "") {
             try {
+                active = true
                 lastUpdateMs = 0L
                 val i = Intent(ctx, FlashForegroundService::class.java)
                     .putExtra(EXTRA_TITLE, title)
                     .putExtra(EXTRA_LABEL, label)
                     .putExtra(EXTRA_PROGRESS, -1f)
-                ContextCompat.startForegroundService(ctx, i)
-            } catch (e: Exception) {
-                // ignore if background start is disallowed
+                ctx.startService(i)
+            } catch (_: Throwable) {
+                active = false
             }
         }
 
         fun update(ctx: Context, title: String, label: String, progress: Float) {
-            if (!running) return
+            if (!active || !running) return
             val now = System.currentTimeMillis()
             if (progress in 0f..0.99f && now - lastUpdateMs < 500L) return
             lastUpdateMs = now
             try {
                 val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID, buildNotification(ctx, title, label, progress))
-            } catch (e: Exception) {
+            } catch (_: Throwable) {
                 // ignore notification permission errors
             }
         }
 
         fun stop(ctx: Context) {
+            active = false
             running = false
             try {
                 ctx.stopService(Intent(ctx, FlashForegroundService::class.java))
-            } catch (e: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.fairyteam.fairyflasherx.ui
 
+import android.app.Activity
 import android.content.Intent
+import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
@@ -57,17 +61,29 @@ import androidx.compose.ui.unit.sp
 import com.fairyteam.fairyflasherx.FlasherViewModel
 import com.fairyteam.fairyflasherx.formatSize
 import com.fairyteam.fairyflasherx.io.PayloadPartition
-import com.fairyteam.fairyflasherx.usb.LinkKind
+
+/** Safely launches a system document picker without crashing on restricted OEM ROMs. */
+fun <T> ManagedActivityResultLauncher<T, *>.safeLaunch(input: T, onError: (String) -> Unit) {
+    try {
+        launch(input)
+    } catch (e: Throwable) {
+        onError("Could not open file picker: " + (e.message ?: e.javaClass.simpleName))
+    }
+}
 
 fun shareText(ctx: android.content.Context, title: String, text: String) {
     try {
+        // Keep well under Android's 1 MB Binder IPC limit to avoid TransactionTooLargeException.
+        val safe = if (text.length > 180_000) "... (truncated)\n" + text.takeLast(180_000) else text
         val i = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_TEXT, safe)
         }
-        ctx.startActivity(Intent.createChooser(i, title))
-    } catch (_: Exception) {
+        val chooser = Intent.createChooser(i, title)
+        if (ctx !is Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(chooser)
+    } catch (_: Throwable) {
         // no share handler installed
     }
 }
@@ -83,7 +99,10 @@ fun HashVerifierDialog(vm: FlasherViewModel) {
         onDismissRequest = { vm.showHashDialog = false },
         title = { Text("File Hash Verification", color = Ink, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(vm.hashFileName, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (hashes == null) {
                     Text("Calculating...", color = Muted, fontSize = 12.sp)
@@ -144,11 +163,15 @@ fun WirelessAdbDialog(vm: FlasherViewModel, onClose: () -> Unit) {
     LaunchedEffect(vm.wirelessEndpoint) {
         if (vm.wirelessEndpoint.isNotBlank()) ep = vm.wirelessEndpoint
     }
+    val lastLine = vm.logLines.lastOrNull().orEmpty()
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Wireless ADB (Wi-Fi)", color = Ink, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     if (vm.wirelessConnected) "Connected wirelessly to ${vm.wirelessEndpoint}. All ADB tools will use Wi-Fi when OTG is unplugged."
                     else "Connect to a phone running ADB over TCP (port 5555 or custom ROM 'ADB over network').",
@@ -169,6 +192,13 @@ fun WirelessAdbDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                     color = Muted, fontSize = 11.sp
                 )
                 QuickChip("Enable TCP/IP 5555 (via OTG)", Teal, !vm.busy) { vm.adbEnableTcpip() }
+                if (lastLine.startsWith("ERROR") || lastLine.startsWith("OK") || lastLine.startsWith("Wireless") || lastLine.startsWith("Target Wi-Fi")) {
+                    Text(
+                        lastLine,
+                        color = if (lastLine.startsWith("ERROR")) Color(0xFFFF4D6D) else Green,
+                        fontSize = 11.sp
+                    )
+                }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Blue, fontWeight = FontWeight.Bold) } }
@@ -183,20 +213,30 @@ fun AppManagerDialog(vm: FlasherViewModel, onClose: () -> Unit) {
     var selectedPkg by rememberSaveable { mutableStateOf("") }
     var confirmAction by rememberSaveable { mutableStateOf("") }
 
-    val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
+    // Use application/octet-stream so CreateDocument works reliably across MIUI/HyperOS/stock pickers.
+    val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null && selectedPkg.isNotBlank()) {
             vm.adbBackupApk(selectedPkg, uri)
             selectedPkg = ""
         }
     }
 
-    val list = vm.packages.filter { it.contains(query.trim(), ignoreCase = true) }
+    LaunchedEffect(Unit) {
+        if (vm.packages.isEmpty() && vm.hasAdbDevice() && !vm.busy) {
+            vm.adbListPackages(vm.packageFilter)
+        }
+    }
+
+    val list = remember(vm.packages, query) {
+        val q = query.trim()
+        if (q.isEmpty()) vm.packages else vm.packages.filter { it.contains(q, ignoreCase = true) }
+    }
 
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("App Manager & Debloater", color = Ink, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for ((key, label) in listOf("user" to "User", "system" to "System", "disabled" to "Disabled", "all" to "All")) {
                         val active = vm.packageFilter == key
@@ -205,14 +245,23 @@ fun AppManagerDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                 }
                 FairyField(query, { query = it }, "Search or type package name")
                 if (vm.packages.isEmpty()) {
-                    Text(if (vm.busy) "Loading apps..." else "No apps listed. Tap a filter tab to load.", color = Muted, fontSize = 12.sp)
-                }
-                LazyColumn(Modifier.heightIn(max = 260.dp)) {
-                    items(list) { p ->
-                        Text(
-                            p, color = Ink, fontSize = 13.sp,
-                            modifier = Modifier.fillMaxWidth().clickable { selectedPkg = p }.padding(vertical = 9.dp)
-                        )
+                    Text(
+                        when {
+                            vm.busy -> "Loading apps..."
+                            !vm.hasAdbDevice() -> "No ADB device connected. Connect via USB OTG or Wireless ADB, then tap a filter above."
+                            else -> "No apps listed yet. Tap User / System / Disabled / All above."
+                        },
+                        color = Muted,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+                        items(list) { p ->
+                            Text(
+                                p, color = Ink, fontSize = 13.sp,
+                                modifier = Modifier.fillMaxWidth().clickable { selectedPkg = p }.padding(vertical = 9.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -230,9 +279,9 @@ fun AppManagerDialog(vm: FlasherViewModel, onClose: () -> Unit) {
             onDismissRequest = { selectedPkg = "" },
             title = { Text(selectedPkg, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
             text = {
-                Column {
+                Column(Modifier.fillMaxWidth()) {
                     RebootChoice("Backup APK (pull base.apk)") {
-                        saveApk.launch("$selectedPkg.apk")
+                        saveApk.safeLaunch("$selectedPkg.apk") { vm.addLog(it) }
                     }
                     RebootChoice("Safe Debloat (uninstall for user 0)") { confirmAction = "debloat" }
                     RebootChoice("Disable app (freeze)") { vm.adbSetPackageEnabled(selectedPkg, false); selectedPkg = "" }
@@ -274,11 +323,14 @@ fun LogcatDialog(vm: FlasherViewModel, onClose: () -> Unit) {
     val saveLogcat = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) vm.exportTextToUri(vm.logcatOutput, uri, "logcat")
     }
+    val logLines = remember(vm.logcatOutput) {
+        if (vm.logcatOutput.isEmpty()) emptyList() else vm.logcatOutput.lines()
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Logcat & Crash Capture", color = Ink, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     QuickChip("Errors (*:E)", Color(0xFFFF4D6D), !vm.busy) { vm.adbCaptureLogcat("errors") }
                     QuickChip("All Recent", Blue, !vm.busy) { vm.adbCaptureLogcat("all") }
@@ -288,17 +340,27 @@ fun LogcatDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 300.dp)
+                        .height(240.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF0B0B0F))
                         .padding(10.dp)
                 ) {
-                    LazyColumn {
-                        item {
-                            Text(
-                                vm.logcatOutput.ifEmpty { "Tap 'Errors (*:E)' or 'Crash + Boot' to capture bootloop / crash logs from the phone." },
-                                color = Color(0xFFCBD3F0), fontFamily = FontFamily.Monospace, fontSize = 10.sp
-                            )
+                    if (logLines.isEmpty()) {
+                        Text(
+                            if (vm.hasAdbDevice()) "Tap 'Errors (*:E)' or 'Crash + Boot' to capture bootloop / crash logs from the phone."
+                            else "No ADB device connected. Connect via USB OTG or Wireless ADB, then tap a capture button above.",
+                            color = Color(0xFFCBD3F0), fontFamily = FontFamily.Monospace, fontSize = 10.sp
+                        )
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            items(logLines) { line ->
+                                Text(
+                                    line,
+                                    color = Color(0xFFCBD3F0),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -306,7 +368,7 @@ fun LogcatDialog(vm: FlasherViewModel, onClose: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Blue, fontWeight = FontWeight.Bold) } },
         dismissButton = {
-            Row {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(enabled = vm.logcatOutput.isNotBlank(), onClick = {
                     clipboard.setText(AnnotatedString(vm.logcatOutput))
                 }) { Text("Copy", color = Muted) }
@@ -314,7 +376,7 @@ fun LogcatDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                     shareText(ctx, "Fairy Flasher X Logcat", vm.logcatOutput)
                 }) { Text("Share", color = Muted) }
                 TextButton(enabled = vm.logcatOutput.isNotBlank(), onClick = {
-                    saveLogcat.launch("fairy_logcat.txt")
+                    saveLogcat.safeLaunch("fairy_logcat.txt") { vm.addLog(it) }
                 }) { Text("Save", color = Blue) }
             }
         }
@@ -330,18 +392,20 @@ fun DynamicPartitionsDialog(vm: FlasherViewModel, onClose: () -> Unit) {
     var sizeInput by remember { mutableStateOf("0") }
 
     LaunchedEffect(Unit) {
-        if (vm.partitions.isEmpty() && vm.devices.any { it.kind == LinkKind.FASTBOOT && it.permitted }) {
+        if (vm.partitions.isEmpty() && vm.hasFastbootDevice() && !vm.busy) {
             vm.loadPartitions(false)
         }
     }
 
-    val logical = vm.partitions.filter { it.type.contains("logical", ignoreCase = true) }
+    val logical = remember(vm.partitions) {
+        vm.partitions.filter { it.type.contains("logical", ignoreCase = true) }
+    }
 
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Dynamic Partitions (super)", color = Ink, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Manage logical partitions inside super. Automatically switches to FastbootD if needed.",
                     color = Muted, fontSize = 11.sp
@@ -354,11 +418,15 @@ fun DynamicPartitionsDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                 }
                 if (logical.isEmpty()) {
                     Text(
-                        if (vm.partitionsLoading) "Reading partitions..." else "No logical partitions listed yet. Boot to FastbootD and tap Reload.",
+                        when {
+                            vm.partitionsLoading -> "Reading partitions..."
+                            !vm.hasFastbootDevice() -> "No Fastboot device connected. Boot target phone into Fastboot or FastbootD via USB OTG."
+                            else -> "No logical partitions listed yet. Boot to FastbootD and tap Reload."
+                        },
                         color = Muted, fontSize = 12.sp
                     )
                 } else {
-                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
                         items(logical) { p ->
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -390,7 +458,7 @@ fun DynamicPartitionsDialog(vm: FlasherViewModel, onClose: () -> Unit) {
             onDismissRequest = { mode = "" },
             title = { Text(if (isCreate) "Create logical partition" else "Resize $target", color = Ink, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (isCreate) FairyField(nameInput, { nameInput = it }, "Partition name (e.g. product_a)")
                     FairyField(sizeInput, { sizeInput = it }, "Size (e.g. 0, 512M, 2G, or bytes)")
                     Text("Tip: append M for MB or G for GB (0 = empty).", color = Muted, fontSize = 11.sp)
@@ -399,7 +467,7 @@ fun DynamicPartitionsDialog(vm: FlasherViewModel, onClose: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     val bytes = parseHumanSize(sizeInput)
-                    if (bytes != null && target.isNotBlank()) {
+                    if (bytes != null && bytes >= 0L && target.isNotBlank()) {
                         if (isCreate) vm.fbCreateLogical(target, bytes) else vm.fbResizeLogical(target, bytes)
                         mode = ""
                     }
@@ -423,33 +491,42 @@ fun DynamicPartitionsDialog(vm: FlasherViewModel, onClose: () -> Unit) {
 
 private fun parseHumanSize(raw: String): Long? {
     val s = raw.trim().uppercase()
-    if (s.isEmpty()) return null
-    return when {
+    if (s.isEmpty() || s.startsWith("-")) return null
+    val bytes = when {
         s.endsWith("G") || s.endsWith("GB") -> s.removeSuffix("GB").removeSuffix("G").trim().toDoubleOrNull()?.let { (it * 1024L * 1024L * 1024L).toLong() }
         s.endsWith("M") || s.endsWith("MB") -> s.removeSuffix("MB").removeSuffix("M").trim().toDoubleOrNull()?.let { (it * 1024L * 1024L).toLong() }
         s.endsWith("K") || s.endsWith("KB") -> s.removeSuffix("KB").removeSuffix("K").trim().toDoubleOrNull()?.let { (it * 1024L).toLong() }
         else -> s.toLongOrNull()
     }
+    return bytes?.takeIf { it >= 0L }
 }
 
 // ===================================================================== Brand-wise Boot Mode & OTG Guide
 
 @Composable
 fun BootGuideDialog(onClose: () -> Unit) {
-    val guides = listOf(
-        "Xiaomi / Redmi / Poco" to "Fastboot: Power + Vol Down\nRecovery: Power + Vol Up",
-        "OnePlus / Oppo / Realme" to "Fastboot: Power + Vol Up + Vol Down (or Vol Down)\nRecovery: Power + Vol Down\nTip: Enable 'OTG Connection' in Settings on host phone!",
-        "Google Pixel / Nothing" to "Fastboot: Power + Vol Down\nRecovery: Enter Fastboot -> select 'Recovery mode'",
-        "Motorola" to "Fastboot: Power + Vol Down\nRecovery: Fastboot -> Vol keys to 'Recovery mode' -> Power",
-        "Samsung" to "Download Mode (Odin): Hold Vol Up + Vol Down while plugging USB\nNote: Samsung phones use Odin protocol, not Fastboot (ADB & Sideload still work!).",
-        "OTG Troubleshooting" to "• Use a good USB-C to C or OTG adapter (some charging cables have no data wires).\n• On Realme/Oppo/OnePlus/Vivo host phones, enable 'OTG Connection' in Settings.\n• For ADB, unlock target screen and tap 'Always allow USB debugging'."
-    )
+    val guides = remember {
+        listOf(
+            "Xiaomi / Redmi / Poco" to "Fastboot: Power + Vol Down\nRecovery: Power + Vol Up",
+            "OnePlus / Oppo / Realme" to "Fastboot: Power + Vol Up + Vol Down (or Vol Down)\nRecovery: Power + Vol Down\nTip: Enable 'OTG Connection' in Settings on host phone!",
+            "Google Pixel / Nothing" to "Fastboot: Power + Vol Down\nRecovery: Enter Fastboot -> select 'Recovery mode'",
+            "Motorola" to "Fastboot: Power + Vol Down\nRecovery: Fastboot -> Vol keys to 'Recovery mode' -> Power",
+            "Samsung" to "Download Mode (Odin): Hold Vol Up + Vol Down while plugging USB\nNote: Samsung phones use Odin protocol, not Fastboot (ADB & Sideload still work!).",
+            "OTG Troubleshooting" to "• Use a good USB-C to C or OTG adapter (some charging cables have no data wires).\n• On Realme/Oppo/OnePlus/Vivo host phones, enable 'OTG Connection' in Settings.\n• For ADB, unlock target screen and tap 'Always allow USB debugging'."
+        )
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Boot Mode & OTG Guide", color = Ink, fontWeight = FontWeight.Bold) },
         text = {
-            LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(guides) { (brand, tip) ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                for ((brand, tip) in guides) {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -490,7 +567,7 @@ fun GsiTab(vm: FlasherViewModel) {
         SelectRow(
             Icons.Default.Folder, "Select GSI image (.img or .zip)",
             vm.gsiImageName.ifEmpty { "Pick your AOSP / Lineage / PixelOS GSI image" }
-        ) { pickGsi.launch(arrayOf("*/*")) }
+        ) { pickGsi.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         if (vm.gsiImageUri != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(enabled = !vm.busy, onClick = { vm.gsiImageUri?.let { vm.computeHash(it) } }) {
@@ -504,7 +581,7 @@ fun GsiTab(vm: FlasherViewModel) {
         SelectRow(
             Icons.Default.Security, "Optional: Stock vbmeta.img",
             vm.gsiVbmetaName.ifEmpty { "Auto-patches --disable-verity & --disable-verification" }
-        ) { pickVbmeta.launch(arrayOf("*/*")) }
+        ) { pickVbmeta.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         if (vm.gsiVbmetaUri != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { vm.clearGsiVbmeta() }) { Text("Remove vbmeta", color = Muted, fontSize = 12.sp) }
@@ -551,16 +628,19 @@ fun GsiTab(vm: FlasherViewModel) {
 @Composable
 fun PayloadTab(vm: FlasherViewModel) {
     var query by remember { mutableStateOf("") }
-    var pendingSave by remember { mutableStateOf<PayloadPartition?>(null) }
+    var pendingSaveName by rememberSaveable { mutableStateOf("") }
     var pendingFlash by remember { mutableStateOf<PayloadPartition?>(null) }
 
     val pickPayload = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.pickPayload(uri)
     }
     val saveImg = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val p = pendingSave
-        pendingSave = null
-        if (uri != null && p != null) vm.extractPayloadPartition(p, uri)
+        val name = pendingSaveName
+        pendingSaveName = ""
+        if (uri != null && name.isNotEmpty()) {
+            val part = vm.payloadManifest?.partitions?.firstOrNull { it.name == name }
+            if (part != null) vm.extractPayloadPartition(part, uri)
+        }
     }
 
     val manifest = vm.payloadManifest
@@ -576,7 +656,7 @@ fun PayloadTab(vm: FlasherViewModel) {
             Icons.Default.FolderZip, "Select OTA .zip or payload.bin",
             if (vm.payloadName.isEmpty()) "Pick full OTA zip (OnePlus, Pixel, Nothing, AOSP) or payload.bin"
             else vm.payloadName + (if (manifest != null) "  (${manifest.partitions.size} partitions)" else "")
-        ) { pickPayload.launch(arrayOf("*/*")) }
+        ) { pickPayload.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         if (vm.payloadUri != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(enabled = !vm.busy, onClick = { vm.payloadUri?.let { vm.computeHash(it) } }) {
@@ -613,8 +693,8 @@ fun PayloadTab(vm: FlasherViewModel) {
                         Text(formatSize(part.size), color = Muted, fontSize = 11.sp)
                     }
                     TextButton(enabled = !vm.busy, onClick = {
-                        pendingSave = part
-                        saveImg.launch("${part.name}.img")
+                        pendingSaveName = part.name
+                        saveImg.safeLaunch("${part.name}.img") { vm.addLog(it) }
                     }) {
                         Icon(Icons.Default.Download, null, tint = Teal, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))

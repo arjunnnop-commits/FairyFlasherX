@@ -336,15 +336,21 @@ fun AdbScreen(vm: FlasherViewModel, back: () -> Unit) {
             if (vm.wirelessConnected) Green else Teal
         ) { dialog = "wifi" }
         ToolRow(Icons.Default.RestartAlt, "Reboot", "Reboot device (system / recovery / bootloader)", Violet) { dialog = "reboot" }
-        ToolRow(Icons.Default.InstallMobile, "Install APK / Split APK", "Supports .apk, .apks, .xapk and .apkm bundles", Blue) { pickApk.launch(arrayOf("*/*")) }
+        ToolRow(Icons.Default.InstallMobile, "Install APK / Split APK", "Supports .apk, .apks, .xapk and .apkm bundles", Blue) {
+            pickApk.safeLaunch(arrayOf("*/*")) { vm.addLog(it) }
+        }
         ToolRow(Icons.Default.Apps, "App Manager & Debloater", "Debloat system apps, disable, restore & backup APK", Pink) {
-            vm.adbListPackages(vm.packageFilter)
             dialog = "apps"
         }
         ToolRow(Icons.Default.Terminal, "Shell Commands", "Run custom commands with history & presets", Teal) { dialog = "shell" }
         ToolRow(Icons.Default.BugReport, "Logcat & Crash Capture", "Capture bootloop errors, dmesg & export .txt", Amber) { dialog = "logcat" }
         ToolRow(Icons.Default.CameraAlt, "Capture Screenshot", "Save target phone screen as lossless PNG", Blue) {
-            saveShot.launch("screenshot_${System.currentTimeMillis()}.png")
+            if (!vm.hasAdbDevice()) {
+                vm.addLog("No ADB device connected. Connect via USB OTG or Wireless ADB first.")
+                vm.showLog = true
+            } else {
+                saveShot.safeLaunch("screenshot_${System.currentTimeMillis()}.png") { vm.addLog(it) }
+            }
         }
         ToolRow(Icons.Default.Folder, "File Transfer", "Push / pull files", Violet) { dialog = "files" }
         ConsoleBar(vm)
@@ -376,14 +382,14 @@ fun AdbScreen(vm: FlasherViewModel, back: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Push a file from this phone", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     FairyField(remoteDir, { remoteDir = it }, "Destination folder on device")
-                    TextButton(onClick = { dialog = ""; pickPush.launch(arrayOf("*/*")) }) { Text("Choose file and push", color = Blue, fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = { dialog = ""; pickPush.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }) { Text("Choose file and push", color = Blue, fontWeight = FontWeight.Bold) }
                     HorizontalDivider()
                     Text("Pull a file from the device", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     FairyField(pullPath, { pullPath = it }, "Remote file path")
                     TextButton(onClick = {
                         if (pullPath.isNotBlank()) {
                             dialog = ""
-                            savePull.launch(pullPath.trim().substringAfterLast('/'))
+                            savePull.safeLaunch(pullPath.trim().substringAfterLast('/')) { vm.addLog(it) }
                         }
                     }) { Text("Choose destination and pull", color = Blue, fontWeight = FontWeight.Bold) }
                 }
@@ -418,13 +424,16 @@ fun ShellDialog(vm: FlasherViewModel, onClose: () -> Unit) {
                     for (s in presets) QuickChip(s, Muted, true) { cmd = s }
                 }
                 Box(
-                    Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 220.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF1D2540)).padding(10.dp)
                 ) {
-                    LazyColumn {
-                        item {
+                    val outLines = remember(vm.shellOutput) {
+                        if (vm.shellOutput.isEmpty()) listOf("Output appears here") else vm.shellOutput.lines()
+                    }
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(outLines) { line ->
                             Text(
-                                vm.shellOutput.ifEmpty { "Output appears here" },
+                                line,
                                 color = Color(0xFFCBD3F0), fontFamily = FontFamily.Monospace, fontSize = 11.sp
                             )
                         }
@@ -489,7 +498,7 @@ fun FastbootScreen(vm: FlasherViewModel, back: () -> Unit, openFlash: () -> Unit
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FairyField(query, { query = it }, "Search partition")
                     Text("Tap a partition to flash an image to it", color = Muted, fontSize = 11.sp)
-                    LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                         items(list) { p ->
                             Row(
                                 Modifier.fillMaxWidth()
@@ -569,7 +578,7 @@ fun ImageTab(vm: FlasherViewModel) {
             "Select Image or ZIP",
             if (isZip) vm.zipName + "  (" + vm.zipItems.size + " images)"
             else if (vm.imageName.isEmpty()) "Any .img / .bin / .mbn / .elf file or a .zip" else vm.imageName
-        ) { pick.launch(arrayOf("*/*")) }
+        ) { pick.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         val hashUri = vm.imageUri ?: vm.zipItems.firstOrNull()?.file?.uri
         if (hashUri != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -689,7 +698,7 @@ fun PartitionPickerDialog(vm: FlasherViewModel, onDismiss: () -> Unit, onPick: (
                     else if (fromDevice) "From your device (" + names.size + ")" else "Common partitions - connect in fastboot to see yours",
                     color = Muted, fontSize = 11.sp
                 )
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                     items(list) { n ->
                         Text(
                             n, color = Ink, fontSize = 14.sp,
@@ -744,17 +753,17 @@ fun ScriptTab(vm: FlasherViewModel) {
         SelectRow(
             Icons.Default.FolderZip, "Select ROM .zip",
             "Fastboot ROM package (no need to unpack)"
-        ) { pickZip.launch(arrayOf("*/*")) }
+        ) { pickZip.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         Spacer(Modifier.height(10.dp))
         SelectRow(
             Icons.Default.Description, "Select script (.bat / .sh)",
             if (vm.scriptName.isEmpty()) "Choose flash_all.bat or flash_all.sh" else vm.scriptName
-        ) { pickScript.launch(arrayOf("*/*")) }
+        ) { pickScript.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         Spacer(Modifier.height(10.dp))
         SelectRow(
             Icons.Default.FolderOpen, "Select images folder",
             if (vm.folderName.isEmpty()) "Folder with .img / .bin files (script is optional)" else vm.folderName + "  (" + vm.treeFileCount + " files)"
-        ) { pickFolder.launch(null) }
+        ) { pickFolder.safeLaunch(null) { vm.addLog(it) } }
     }
 
     if (vm.steps.isNotEmpty()) {
@@ -857,7 +866,7 @@ fun SideloadTab(vm: FlasherViewModel) {
         SelectRow(
             Icons.Default.Folder, "Select ROM zip",
             if (vm.sideloadName.isEmpty()) "Choose the .zip to sideload" else vm.sideloadName + "  (" + formatSize(vm.sideloadSize) + ")"
-        ) { pick.launch(arrayOf("*/*")) }
+        ) { pick.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         if (vm.sideloadUri != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(enabled = !vm.busy, onClick = { vm.sideloadUri?.let { vm.computeHash(it) } }) {
@@ -939,7 +948,7 @@ fun DevicesScreen(vm: FlasherViewModel, back: () -> Unit) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuickAction("Bootloader", Icons.Default.Memory, Modifier.weight(1f)) { vm.quickReboot("bootloader") }
-            QuickAction("Install APK", Icons.Default.InstallMobile, Modifier.weight(1f)) { pickApk.launch(arrayOf("*/*")) }
+            QuickAction("Install APK", Icons.Default.InstallMobile, Modifier.weight(1f)) { pickApk.safeLaunch(arrayOf("*/*")) { vm.addLog(it) } }
         }
         ConsoleBar(vm)
     }

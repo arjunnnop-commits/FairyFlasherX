@@ -10,6 +10,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -228,12 +231,27 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     var failedIndex by mutableStateOf(-1)
     private val decisions = java.util.concurrent.LinkedBlockingQueue<Int>()
     private val stepLock = Any()
+    private val stepStatesBuf = ArrayList<Int>()
+    private val stepMessagesBuf = ArrayList<String>()
     private val scriptStepOffset = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
+
+    fun hasAdbDevice(): Boolean = wirelessConnected || devices.any { it.kind == LinkKind.ADB && it.permitted }
+
+    fun hasFastbootDevice(): Boolean = devices.any { it.kind == LinkKind.FASTBOOT && it.permitted }
 
     fun decideStep(choice: Int) { decisions.offer(choice) }
 
     fun clearSteps() {
         synchronized(stepLock) {
+            stepStatesBuf.clear()
+            stepMessagesBuf.clear()
+        }
+        onMain {
             stepLabels = emptyList()
             stepStates = emptyList()
             stepMessages = emptyList()
@@ -241,11 +259,36 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun setStep(index: Int, state: Int, message: String) {
+    private fun initSteps(labels: List<String>) {
+        val states = List(labels.size) { 0 }
+        val msgs = List(labels.size) { "" }
         synchronized(stepLock) {
-            if (index !in stepStates.indices) return
-            stepStates = stepStates.toMutableList().also { it[index] = state }
-            stepMessages = stepMessages.toMutableList().also { it[index] = message }
+            stepStatesBuf.clear()
+            stepStatesBuf.addAll(states)
+            stepMessagesBuf.clear()
+            stepMessagesBuf.addAll(msgs)
+        }
+        onMain {
+            stepLabels = labels
+            stepStates = states
+            stepMessages = msgs
+            failedIndex = -1
+        }
+    }
+
+    private fun setStep(index: Int, state: Int, message: String) {
+        val snapStates: List<Int>
+        val snapMsgs: List<String>
+        synchronized(stepLock) {
+            if (index !in stepStatesBuf.indices) return
+            stepStatesBuf[index] = state
+            stepMessagesBuf[index] = message
+            snapStates = ArrayList(stepStatesBuf)
+            snapMsgs = ArrayList(stepMessagesBuf)
+        }
+        onMain {
+            stepStates = snapStates
+            stepMessages = snapMsgs
         }
     }
     /** True while the plan was built automatically from the folder (no script picked). */
@@ -268,18 +311,20 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     private var lastProgressTs = 0L
 
     fun addLog(line: String) {
+        val snapshot: List<String>
         synchronized(logLock) {
             logBuffer.add(line)
             while (logBuffer.size > 600) logBuffer.removeAt(0)
-            logLines = ArrayList(logBuffer)
+            snapshot = ArrayList(logBuffer)
         }
+        onMain { logLines = snapshot }
     }
 
     fun clearLog() {
         synchronized(logLock) {
             logBuffer.clear()
-            logLines = emptyList()
         }
+        onMain { logLines = emptyList() }
     }
 
     private fun postProgress(fraction: Float, text: String) {
@@ -289,8 +334,10 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (safe >= 0f && safe < 0.999f && now - lastProgressTs < 120) return
         lastProgressTs = now
-        progressValue = safe
-        progressLabel = text
+        onMain {
+            progressValue = safe
+            progressLabel = text
+        }
         FlashForegroundService.update(app, busyTitle, text, safe)
     }
 
@@ -543,7 +590,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
 
         override fun onStepFailed(index: Int, message: String): Int {
             decisions.clear()
-            failedIndex = scriptStepOffset + index
+            onMain { failedIndex = scriptStepOffset + index }
             try {
                 while (true) {
                     cancel.check()
@@ -551,7 +598,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                     if (d != null) return d
                 }
             } finally {
-                failedIndex = -1
+                onMain { failedIndex = -1 }
             }
         }
 
@@ -670,7 +717,12 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         return Pair(host, port)
     }
 
-    private fun launchOp(title: String, quiet: Boolean = false, block: suspend (Session) -> Unit) {
+    private fun launchOp(
+        title: String,
+        quiet: Boolean = false,
+        foreground: Boolean = false,
+        block: suspend (Session) -> Unit
+    ) {
         if (busy) {
             addLog("Another operation is still running")
             return
@@ -682,9 +734,21 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         meter.reset()
         val token = CancelToken()
         cancelToken = token
+        val useFgs = foreground && !quiet
+        var localWakeLock: PowerManager.WakeLock? = null
         if (!quiet) {
             addLog("> $title")
             lowBatteryWarning()?.let { addLog("WARNING: $it") }
+        }
+        if (useFgs) {
+            try {
+                val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+                val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FairyFlasherX:OpWakeLock")
+                wl.setReferenceCounted(false)
+                wl.acquire(60L * 60_000L)
+                localWakeLock = wl
+            } catch (_: Throwable) {
+            }
             FlashForegroundService.start(app, title)
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -698,7 +762,11 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                 addLog("ERROR  $title failed: " + (e.message ?: e.javaClass.simpleName))
             } finally {
                 session.close()
-                if (!quiet) FlashForegroundService.stop(app)
+                if (useFgs) FlashForegroundService.stop(app)
+                try {
+                    localWakeLock?.let { if (it.isHeld) it.release() }
+                } catch (_: Throwable) {
+                }
                 withContext(NonCancellable + Dispatchers.Main) {
                     busy = false
                     progressValue = -1f
@@ -720,10 +788,10 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         launchOp("Reading device info", true) { s -> readInfo(s) }
     }
 
-    private fun readInfo(s: Session, expectedKind: LinkKind? = null) {
+    private fun readInfo(s: Session, expectedKind: LinkKind? = null): DeviceInfo? {
         val usbKind = UsbScan.find(usb).firstOrNull()?.kind
-        val kind = expectedKind ?: usbKind ?: (if (wirelessConnected) LinkKind.ADB else return)
-        if (kind == LinkKind.ADB) {
+        val kind = expectedKind ?: usbKind ?: (if (wirelessConnected) LinkKind.ADB else return null)
+        return if (kind == LinkKind.ADB) {
             val c = s.adb(0L)
             val model = c.bannerProp("ro.product.model") ?: c.bannerProp("ro.product.name") ?: ""
             var android = ""
@@ -737,8 +805,12 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             val viaWifi = usbKind != LinkKind.ADB && wirelessConnected
-            info = DeviceInfo(model, android, c.state, if (viaWifi) "Wi-Fi: $wirelessEndpoint" else "")
-            deviceAnti = null
+            val nextInfo = DeviceInfo(model, android, c.state, if (viaWifi) "Wi-Fi: $wirelessEndpoint" else "")
+            onMain {
+                info = nextInfo
+                deviceAnti = null
+            }
+            nextInfo
         } else {
             val fb = s.fastboot(0L)
             val product = fb.getvar("product") ?: ""
@@ -746,12 +818,16 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             val unlocked = fb.getvar("unlocked")
             val slot = fb.currentSlot()
             val anti = fb.getvar("anti")?.toIntOrNull()
-            deviceAnti = anti
             val extra = StringBuilder()
             if (unlocked != null) extra.append("Bootloader unlocked: ").append(unlocked).append("  ")
             if (slot != null) extra.append("Slot: ").append(slot).append("  ")
             if (anti != null) extra.append("ARB: ").append(anti)
-            info = DeviceInfo(product, "", if (userspace) "fastbootd" else "bootloader", extra.toString().trim())
+            val nextInfo = DeviceInfo(product, "", if (userspace) "fastbootd" else "bootloader", extra.toString().trim())
+            onMain {
+                deviceAnti = anti
+                info = nextInfo
+            }
+            nextInfo
         }
     }
 
@@ -811,9 +887,9 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun adbDetect() {
         launchOp("Detect ADB device") { s ->
-            readInfo(s, LinkKind.ADB)
-            addLog("Mode: " + info.state + (if (info.model.isNotEmpty()) "   Model: " + info.model else "") +
-                (if (info.android.isNotEmpty()) "   Android: " + info.android else ""))
+            val d = readInfo(s, LinkKind.ADB) ?: return@launchOp
+            addLog("Mode: " + d.state + (if (d.model.isNotEmpty()) "   Model: " + d.model else "") +
+                (if (d.android.isNotEmpty()) "   Android: " + d.android else ""))
         }
     }
 
@@ -831,7 +907,8 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         adbHistory = pushHistory("adb_hist", adbHistory, trimmed)
         launchOp("Shell: $trimmed") { s ->
             val out = s.adb(0L).shell(trimmed)
-            shellOutput = if (out.isBlank()) "(no output)" else out
+            val display = if (out.isBlank()) "(no output)" else out
+            onMain { shellOutput = display }
             addLog("$ $trimmed")
             for (l in out.trimEnd().split('\n').take(200)) addLog(l)
         }
@@ -839,7 +916,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun adbInstall(uri: Uri) {
         val name = queryName(uri)
-        launchOp("Install $name") { s ->
+        launchOp("Install $name", foreground = true) { s ->
             val c = s.adb(0L)
             val splitEntries = try {
                 UriImageSource(app.contentResolver, uri).use { probe ->
@@ -942,7 +1019,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         packageFilter = filter
         launchOp("List $filter apps") { s ->
             val list = s.adb(0L).listPackages(filter)
-            packages = list
+            onMain { packages = list }
             addLog("Found ${list.size} $filter apps")
         }
     }
@@ -999,7 +1076,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun adbBackupApk(pkg: String, out: Uri) {
         val p = validPackage(pkg) ?: return
-        launchOp("Backup APK $p") { s ->
+        launchOp("Backup APK $p", foreground = true) { s ->
             val c = s.adb(0L)
             val remote = c.packageApkPath(p) ?: throw IOException("Could not find APK path for $p")
             addLog("Pulling $remote")
@@ -1015,13 +1092,14 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
     fun adbCaptureLogcat(mode: String) {
         launchOp("Capture logcat ($mode)") { s ->
             val out = s.adb(0L).captureLogcat(mode)
-            logcatOutput = if (out.isBlank()) "(no logcat output)" else out
+            val display = if (out.isBlank()) "(no logcat output)" else out
+            onMain { logcatOutput = display }
             addLog("Captured " + out.lines().size + " lines ($mode)")
         }
     }
 
     fun adbCaptureScreenshot(out: Uri) {
-        launchOp("Capture screenshot") { s ->
+        launchOp("Capture screenshot", foreground = true) { s ->
             val c = s.adb(0L)
             val stream = app.contentResolver.openOutputStream(out) ?: throw IOException("Cannot write screenshot PNG")
             stream.use { os ->
@@ -1038,7 +1116,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         if (target.isEmpty()) target = "/sdcard/Download/"
         if (target.endsWith("/")) target += name
         val finalTarget = target
-        launchOp("Push $name") { s ->
+        launchOp("Push $name", foreground = true) { s ->
             val c = s.adb(0L)
             UriImageSource(app.contentResolver, uri).use { src ->
                 addLog("Pushing to $finalTarget (" + formatSize(src.size) + ")")
@@ -1055,7 +1133,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             addLog("Enter the remote file path")
             return
         }
-        launchOp("Pull $r") { s ->
+        launchOp("Pull $r", foreground = true) { s ->
             val c = s.adb(0L)
             val stream = app.contentResolver.openOutputStream(out) ?: throw IOException("Cannot write the destination file")
             stream.use { os ->
@@ -1070,9 +1148,9 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun fbDetect() {
         launchOp("Detect fastboot device") { s ->
-            readInfo(s, LinkKind.FASTBOOT)
-            addLog("Mode: " + info.state + (if (info.model.isNotEmpty()) "   Product: " + info.model else "") +
-                (if (info.extra.isNotEmpty()) "   " + info.extra else ""))
+            val d = readInfo(s, LinkKind.FASTBOOT) ?: return@launchOp
+            addLog("Mode: " + d.state + (if (d.model.isNotEmpty()) "   Product: " + d.model else "") +
+                (if (d.extra.isNotEmpty()) "   " + d.extra else ""))
             val fb = s.fastboot(0L)
             addLog("Max download size: " + formatSize(fb.getMaxDownload()))
         }
@@ -1135,14 +1213,17 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                 names.addAll(sizes.keys)
                 names.addAll(types.keys)
                 val sorted = names.sortedWith(compareBy({ it.removeSuffix("_a").removeSuffix("_b") }, { it }))
-                partitions = sorted.map { n ->
+                val list = sorted.map { n ->
                     val type = (types[n] ?: "") + (if (logical.contains(n)) "  logical" else "")
                     PartitionInfo(n, if (sizes[n] != null) hexSize(sizes[n]!!) else "-", type.trim())
                 }
+                withContext(Dispatchers.Main) {
+                    partitions = list
+                    if (show) showPartitions = true
+                }
                 if (show) {
                     for (l in other.take(40)) addLog(l)
-                    addLog("Found " + partitions.size + " partitions")
-                    showPartitions = true
+                    addLog("Found " + list.size + " partitions")
                 }
             } finally {
                 viewModelScope.launch(Dispatchers.Main) { partitionsLoading = false }
@@ -1413,7 +1494,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val slot = slotOf(flashMode)
         val name = zipName
-        launchOp("Flash " + chosen.size + " images from " + name) { s ->
+        launchOp("Flash " + chosen.size + " images from " + name, foreground = true) { s ->
             var fb = s.fastboot(0L)
             for ((n, item) in chosen.withIndex()) {
                 s.cancel.check()
@@ -1458,7 +1539,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             addLog("Enter the target partition (for example boot)")
             return
         }
-        launchOp("Flash $imageName") { s ->
+        launchOp("Flash $imageName", foreground = true) { s ->
             var fb = s.fastboot(0L)
             UriImageSource(app.contentResolver, uri).use { rawSrc ->
                 if (mode == FlashMode.BOOT_ONLY) {
@@ -1707,11 +1788,8 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         val keep = keepData
         val noLock = skipLock
         if (busy) { addLog("Another operation is still running"); return }
-        stepLabels = items.map { describeStep(it.step) }
-        stepStates = List(items.size) { 0 }
-        stepMessages = List(items.size) { "" }
-        failedIndex = -1
-        launchOp("Flash script $scriptName") { s ->
+        initSteps(items.map { describeStep(it.step) })
+        launchOp("Flash script $scriptName", foreground = true) { s ->
             ScriptExecutor(s, s.cancel).run(items, keep, noLock)
         }
     }
@@ -1722,11 +1800,12 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         sideloadUri = uri
         sideloadName = queryName(uri)
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                UriImageSource(app.contentResolver, uri).use { sideloadSize = it.size }
+            val sz = try {
+                UriImageSource(app.contentResolver, uri).use { it.size }
             } catch (e: Exception) {
-                sideloadSize = 0L
+                0L
             }
+            onMain { sideloadSize = sz }
         }
     }
 
@@ -1736,7 +1815,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
             addLog("Select a ROM zip first")
             return
         }
-        launchOp("ADB sideload $sideloadName") { s ->
+        launchOp("ADB sideload $sideloadName", foreground = true) { s ->
             val c = s.adb(0L)
             if (c.state != "sideload") {
                 addLog("Device state is '" + c.state + "'. In recovery choose: Apply update > Apply from ADB, then try again if this fails.")
@@ -1758,7 +1837,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         val name = queryName(uri)
         hashFileName = name
         fileHashes = null
-        launchOp("Verify hash: $name") { s ->
+        launchOp("Verify hash: $name", foreground = true) { s ->
             UriImageSource(app.contentResolver, uri).use { src ->
                 val h = HashUtil.compute(src, s.cancel) { d, t ->
                     postByteProgress(d, t, if (t > 0) d.toFloat() / t else -1f, "Hashing $name")
@@ -1792,9 +1871,13 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                         }
                         entryRef = pe
                         val base = UriImageSource(app.contentResolver, uri)
-                        ZipSupport.open(base, pe, app.cacheDir, {}, { _, _ -> }).use { slice ->
-                            PayloadExtractor.parseManifest(slice)
+                        val slice = try {
+                            ZipSupport.open(base, pe, app.cacheDir, {}, { _, _ -> })
+                        } catch (t: Throwable) {
+                            base.close()
+                            throw t
                         }
+                        slice.use { PayloadExtractor.parseManifest(it) }
                     } else {
                         throw IOException("Select an OTA .zip containing payload.bin, or a payload.bin file")
                     }
@@ -1829,7 +1912,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         val uri = payloadUri ?: return
         val manifest = payloadManifest ?: return
         val entry = payloadZipEntry
-        launchOp("Extract ${part.name}.img") { s ->
+        launchOp("Extract ${part.name}.img", foreground = true) { s ->
             val tmp = File.createTempFile("fairy_pl_", ".img", app.cacheDir)
             try {
                 openPayloadSource(uri, entry).use { src ->
@@ -1853,7 +1936,7 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         val uri = payloadUri ?: return
         val manifest = payloadManifest ?: return
         val entry = payloadZipEntry
-        launchOp("Extract & flash ${part.name}") { s ->
+        launchOp("Extract & flash ${part.name}", foreground = true) { s ->
             val tmp = File.createTempFile("fairy_pl_", ".img", app.cacheDir)
             try {
                 openPayloadSource(uri, entry).use { src ->
@@ -1931,14 +2014,9 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
         if (wipe) labels.add("Wipe userdata & metadata")
         if (reboot) labels.add("Reboot to system")
 
-        synchronized(stepLock) {
-            stepLabels = labels
-            stepStates = List(labels.size) { 0 }
-            stepMessages = List(labels.size) { "" }
-            failedIndex = -1
-        }
+        initSteps(labels)
 
-        launchOp("GSI Flash Wizard ($gsiImageName)") { s ->
+        launchOp("GSI Flash Wizard ($gsiImageName)", foreground = true) { s ->
             var idx = 0
             fun markRun() = setStep(idx, 1, "")
             fun markDone(msg: String = "") { setStep(idx, 2, msg); idx++ }
@@ -1995,20 +2073,25 @@ class FlasherViewModel(private val app: Application) : AndroidViewModel(app) {
                 markRun()
                 val gsiSource: ImageSource = run {
                     val base = UriImageSource(app.contentResolver, gsiUri)
-                    if (ZipSupport.isZip(base)) {
-                        val entries = ZipSupport.list(base)
-                        val imgEntry = entries.filter { it.name.lowercase().endsWith(".img") }.maxByOrNull { it.size }
-                        if (imgEntry != null) {
-                            addLog("Unpacking ${imgEntry.name.substringAfterLast('/')} from $gsiImageName...")
-                            ZipSupport.open(base, imgEntry, app.cacheDir, { s.cancel.check() }) { d, t ->
-                                postByteProgress(d, t, if (t > 0) d.toFloat() / t else -1f, "Unpacking GSI")
+                    try {
+                        if (ZipSupport.isZip(base)) {
+                            val entries = ZipSupport.list(base)
+                            val imgEntry = entries.filter { it.name.lowercase().endsWith(".img") }.maxByOrNull { it.size }
+                            if (imgEntry != null) {
+                                addLog("Unpacking ${imgEntry.name.substringAfterLast('/')} from $gsiImageName...")
+                                ZipSupport.open(base, imgEntry, app.cacheDir, { s.cancel.check() }) { d, t ->
+                                    postByteProgress(d, t, if (t > 0) d.toFloat() / t else -1f, "Unpacking GSI")
+                                }
+                            } else {
+                                base.close()
+                                throw IOException("No .img file found inside $gsiImageName")
                             }
                         } else {
-                            base.close()
-                            throw IOException("No .img file found inside $gsiImageName")
+                            base
                         }
-                    } else {
-                        base
+                    } catch (t: Throwable) {
+                        base.close()
+                        throw t
                     }
                 }
                 gsiSource.use { src ->
