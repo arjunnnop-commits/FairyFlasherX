@@ -213,7 +213,6 @@ fun HomeScreen(vm: FlasherViewModel, go: (Screen) -> Unit) {
 fun NativeIslandCard() {
     val ctx = LocalContext.current
     var enabled by remember { mutableStateOf(FlashForegroundService.isNativeIslandEnabled(ctx)) }
-    var testHint by remember { mutableStateOf(false) }
 
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -232,7 +231,7 @@ fun NativeIslandCard() {
             Column(Modifier.weight(1f)) {
                 Text("Dynamic Island Sync", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
-                    if (enabled) "Shows live flash %, MB/s & progress in your phone's built-in Dynamic Island"
+                    if (enabled) "Shows live partition, %, MB/s & ETA in your phone's built-in Dynamic Island"
                     else "Uses standard progress notification during flashing",
                     color = Muted,
                     fontSize = 11.sp
@@ -246,17 +245,6 @@ fun NativeIslandCard() {
                 },
                 colors = SwitchDefaults.colors(checkedTrackColor = Blue)
             )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickChip("Test in Dynamic Island", Blue, true) {
-                enabled = true
-                FlashForegroundService.startPreview(ctx)
-                testHint = true
-            }
-            if (testHint) {
-                Text("Press Home to view (12s)", color = Muted, fontSize = 11.sp)
-            }
         }
     }
 }

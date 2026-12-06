@@ -88,7 +88,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == FlashForegroundService.ACTION_STOP) {
-            FlashForegroundService.stopPreview(this)
             vm.stop()
         } else {
             vm.scan()

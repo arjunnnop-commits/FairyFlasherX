@@ -21,7 +21,6 @@ import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import java.util.Locale
 
 /**
  * Keeps long USB OTG flashes, sideloads, and payload extractions alive in the background with a
@@ -239,12 +238,7 @@ class FlashForegroundService : Service() {
         private var running = false
 
         @Volatile
-        private var previewActive = false
-
-        @Volatile
         private var lastUpdateMs = 0L
-
-        private var previewRunnable: Runnable? = null
 
         fun isNativeIslandEnabled(ctx: Context): Boolean {
             return try {
@@ -261,22 +255,10 @@ class FlashForegroundService : Service() {
                     .edit().putBoolean(PREF_NATIVE_ISLAND, enabled).apply()
             } catch (_: Throwable) {
             }
-            if (!enabled && previewActive) {
-                stopPreview(ctx)
-            }
         }
 
         private fun handleStopSignal() {
-            if (previewActive) {
-                previewActive = false
-                previewRunnable?.let { main.removeCallbacks(it) }
-                previewRunnable = null
-                active = false
-                running = false
-                instance?.stopSelf()
-            } else {
-                onStopRequested?.invoke()
-            }
+            onStopRequested?.invoke()
         }
 
         private fun ensureChannel(ctx: Context) {
@@ -403,7 +385,6 @@ class FlashForegroundService : Service() {
         }
 
         fun start(ctx: Context, title: String, label: String = "") {
-            stopPreview(ctx)
             try {
                 active = true
                 lastUpdateMs = 0L
@@ -435,69 +416,12 @@ class FlashForegroundService : Service() {
         }
 
         fun stop(ctx: Context) {
-            previewActive = false
-            previewRunnable?.let { main.removeCallbacks(it) }
-            previewRunnable = null
             active = false
             running = false
             try {
                 ctx.stopService(Intent(ctx, FlashForegroundService::class.java))
             } catch (_: Throwable) {
             }
-        }
-
-        /**
-         * Runs a 12-second simulated flash inside the phone's native Dynamic Island so the user
-         * can press Home and verify how live flashing looks in their phone's built-in island.
-         */
-        fun startPreview(ctx: Context) {
-            val appCtx = ctx.applicationContext
-            stopPreview(appCtx)
-            setNativeIslandEnabled(appCtx, true)
-            previewActive = true
-            try {
-                active = true
-                lastUpdateMs = 0L
-                val i = Intent(appCtx, FlashForegroundService::class.java)
-                    .putExtra(EXTRA_TITLE, "Flashing super")
-                    .putExtra(EXTRA_LABEL, "super.img • 36.4 MB/s • 12s left")
-                    .putExtra(EXTRA_PROGRESS, 0.05f)
-                appCtx.startService(i)
-            } catch (_: Throwable) {
-                previewActive = false
-                active = false
-                return
-            }
-            val startMs = System.currentTimeMillis()
-            val totalMs = 12_000L
-            val tick = object : Runnable {
-                override fun run() {
-                    if (!previewActive) return
-                    val elapsed = System.currentTimeMillis() - startMs
-                    val frac = (elapsed.toFloat() / totalMs).coerceIn(0f, 1f)
-                    val rem = (((1f - frac) * 12f).toInt()).coerceAtLeast(1)
-                    val spd = 34.5f + frac * 4.8f
-                    val lbl = if (frac < 1f) {
-                        String.format(Locale.US, "super.img • %.1f MB/s • %ds left", spd, rem)
-                    } else {
-                        "Flash complete — safe to unplug"
-                    }
-                    val t = if (frac < 1f) "Flashing super" else "Flash Complete"
-                    instance?.refreshNotification(t, lbl, frac)
-                    if (frac < 1f) {
-                        main.postDelayed(this, 450L)
-                    } else {
-                        main.postDelayed({ if (previewActive) stop(appCtx) }, 2000L)
-                    }
-                }
-            }
-            previewRunnable = tick
-            main.postDelayed(tick, 450L)
-        }
-
-        fun stopPreview(ctx: Context) {
-            if (!previewActive) return
-            stop(ctx)
         }
     }
 }
